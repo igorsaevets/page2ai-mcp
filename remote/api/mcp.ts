@@ -217,6 +217,58 @@ export async function handleMcp(req: Request): Promise<Response> {
   });
 }
 
+// --- answers to a request that a limit refuses ----------------------------------------------------------
+// Each refused request is answered with its own id. JSON-RPC 2.0 allows a null id only when the id could
+// not be read, and the 2026-07-28 Streamable HTTP spec answers request-level refusals (400, 404) with a
+// JSON-RPC error that carries the request's id; until 2026-11-30 the rate-limit answers here and in
+// server.mts said `"id": null` (P2A-106). A refused tools/call comes back as a tool result with isError,
+// the form MCP clients hand to the model (spec, tools, «Error Handling»), so the model reads why and what to
+// do; it goes out with HTTP 200, because SDK clients turn any other status into a transport error before
+// reading the body. Any other request gets a JSON-RPC error at the refusal's own status. A body with no
+// request in it (notifications only, or JSON that does not parse) gets that status and an error with a
+// null id, as the transport spec allows for a notification the server cannot accept.
+export interface LimitRefusal {
+  /** HTTP status of a refusal that is not a tool result (429 rate limit, 503 busy). */
+  status: number;
+  /** The JSON-RPC error for a request other than tools/call. */
+  code: number;
+  message: string;
+  /** The text a refused tools/call returns, for the model to read. */
+  toolText: string;
+}
+
+type RequestLike = { id: string | number; method: string };
+const isRequest = (m: unknown): m is RequestLike => {
+  const { id, method } = (m ?? {}) as { id?: unknown; method?: unknown };
+  return typeof method === 'string' && (typeof id === 'string' || (typeof id === 'number' && Number.isFinite(id)));
+};
+
+export function limitAnswer(body: string | undefined, refusal: LimitRefusal): { status: number; body: string } {
+  const bare = {
+    status: refusal.status,
+    body: JSON.stringify({ jsonrpc: '2.0', error: { code: refusal.code, message: refusal.message }, id: null }),
+  };
+  let message: unknown;
+  try {
+    message = body === undefined ? undefined : JSON.parse(body);
+  } catch {
+    return bare;
+  }
+  const batch = Array.isArray(message);
+  const requests = (batch ? (message as unknown[]) : [message]).filter(isRequest);
+  if (requests.length === 0) return bare;
+  const answers = requests.map((r) => r.method === 'tools/call'
+    ? { jsonrpc: '2.0', id: r.id, result: { isError: true, content: [{ type: 'text', text: refusal.toolText }] } }
+    : { jsonrpc: '2.0', id: r.id, error: { code: refusal.code, message: refusal.message } });
+  // A batch (protocol 2025-03-26 only) is one JSON-RPC response array: HTTP 200 whatever it holds.
+  if (batch) return { status: 200, body: JSON.stringify(answers) };
+  return { status: requests[0].method === 'tools/call' ? 200 : refusal.status, body: JSON.stringify(answers[0]) };
+}
+
+const RATE_LIMITED_TOOL_TEXT =
+  "Page2AI's hosted endpoint refused this call: it received too many requests in the last minute. " +
+  'Retry in about a minute, or run the local server (npx -y page2ai-mcp), which has no such limit.';
+
 async function withLimit(req: Request): Promise<Response> {
   // Refused before it counts against the limit, as before handleMcp was split out.
   if (!originAllowed(req.headers.get('origin'))) return forbiddenOrigin();
@@ -228,17 +280,17 @@ async function withLimit(req: Request): Promise<Response> {
     req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
     'unknown';
   if (limited(ip)) {
-    return new Response(
-      JSON.stringify({
-        jsonrpc: '2.0',
-        error: { code: -32000, message: 'Rate limited: try again in a minute.' },
-        id: null,
-      }),
-      {
-        status: 429,
-        headers: { 'content-type': 'application/json', 'retry-after': '60', ...CORS_HEADERS },
-      },
-    );
+    const body = req.method === 'POST' ? await req.text().catch(() => undefined) : undefined;
+    const answer = limitAnswer(body, {
+      status: 429,
+      code: -32000,
+      message: 'Rate limited: try again in a minute.',
+      toolText: RATE_LIMITED_TOOL_TEXT,
+    });
+    return new Response(answer.body, {
+      status: answer.status,
+      headers: { 'content-type': 'application/json', 'retry-after': '60', ...CORS_HEADERS },
+    });
   }
   return handleMcp(req);
 }

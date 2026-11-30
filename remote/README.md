@@ -26,9 +26,18 @@ author (on Vercel, and on a container host behind Cloudflare). The local variant
   cap on conversions running at once (`lib/limits.mts`, `tests/limits.test.mts`); a client that goes
   away aborts its page fetch; graceful shutdown on SIGTERM; one log line per request with the
   target's hostname only. Node 24 runs the TypeScript as is (`node server.mts`).
-- `lib/platform-ranges.json` — the published egress ranges of OpenAI (ChatGPT connectors) and
-  Anthropic (outbound, MCP tool calls), which get a larger per-IP bucket because many users share
-  them; refresh with `node scripts/update-platform-ranges.mjs` before a deploy.
+- Limit answers (both hosts, `limitAnswer` in `api/mcp.ts`, `tests/limit-answers.test.mts`,
+  `tests/server-limits.test.mts`): a request refused by a rate limit or by the conversion cap is
+  answered with its own JSON-RPC id. A refused `tools/call` is a tool result with `isError` at HTTP 200
+  (the model reads why and when to retry); any other request gets a JSON-RPC error at HTTP 429 (503
+  when busy) with `Retry-After`; a body without a request (a notification) gets the status and a null
+  id. Only the 413 answer to an oversized body keeps a null id: that body is never read.
+- `lib/platform-ranges.json` — the published egress ranges of OpenAI (ChatGPT connectors),
+  Anthropic (outbound, MCP tool calls) and Google (the Connected Apps MCP guide's allowlisting
+  appendix, Gemini's apps), which get a larger per-IP bucket because many users share them; refresh
+  with `node scripts/update-platform-ranges.mjs` before a deploy (`--check` compares without writing).
+  Requests with `User-Agent: Google` are logged `ua: google`; one without `pf: google` means the
+  Google list is stale.
 - `public/index.html` — human-readable landing + privacy note; full pages at
   `/privacy.html`, `/terms.html`, `/support.html`.
 - `scripts/local-serve.mts` — runs the exact function on `localhost:3999`.
