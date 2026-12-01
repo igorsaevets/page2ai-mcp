@@ -104,7 +104,29 @@ async function refuseHtml(req: Request): Promise<Response | null> {
   );
 }
 
-async function handleHosted(args: unknown) {
+// One text block per result (P2A-109). The shared handler returns the page and its notes as separate text
+// blocks, [body, ...notes]: on this endpoint a query's «Showing 24 of 39 sections matching …», a redirect, or
+// «No readable text came out of this page». Clients keep different parts of such a result: on 2026-11-30 the
+// Gemini app passed its model only the LAST block, the note, without the 72,628 characters of page before it
+// (synchronicity-labs/mcp-server PR #219 saw the same), and Claude Code over HTTP has kept only the FIRST one
+// (anthropics/claude-code#89630). So every result leaves this endpoint as one text block, the notes first,
+// each its own paragraph, then the body: a client that keeps only the start of a long result still tells the
+// model what it got. isError, non-text blocks and every other field stay as they are; one block comes back as it
+// is. The local server (stdio) keeps its separate blocks, which Claude Code passes on (T326).
+type ContentBlock = { type: string; text?: unknown };
+type TextBlock = ContentBlock & { type: 'text'; text: string };
+export function oneTextBlock<R extends { content: ContentBlock[] }>(result: R): R {
+  const texts = result.content.filter((b): b is TextBlock => b.type === 'text' && typeof b.text === 'string');
+  if (texts.length < 2) return result;
+  const [body, ...notes] = texts;
+  const joined: TextBlock = { ...body, text: [...notes.map((n) => n.text), body.text].join('\n\n') };
+  const inText = new Set<ContentBlock>(texts);
+  const content = result.content.flatMap((b): ContentBlock[] => (b === body ? [joined] : inText.has(b) ? [] : [b]));
+  return { ...result, content } as R;
+}
+
+// `handle` is the shared handler; a test passes one that converts HTML it holds, so no page is fetched.
+export async function handleHosted(args: unknown, handle: typeof handlePageToMarkdown = handlePageToMarkdown) {
   // Parsed against the hosted contract, so nothing outside it (an `html`) reaches the
   // shared handler, which would accept it.
   const parsed = pageToMarkdownHostedInputSchema.safeParse(args);
@@ -113,18 +135,18 @@ async function handleHosted(args: unknown) {
     return { isError: true, content: [{ type: 'text' as const, text: `Invalid input: ${msg}` }] };
   }
   if (parsed.data.timeout_ms <= HOSTED_MAX_TIMEOUT_MS) {
-    return handlePageToMarkdown(parsed.data);
+    return oneTextBlock(await handle(parsed.data));
   }
   const requested = parsed.data.timeout_ms;
-  const result = await handlePageToMarkdown({ ...parsed.data, timeout_ms: HOSTED_MAX_TIMEOUT_MS });
+  const result = await handle({ ...parsed.data, timeout_ms: HOSTED_MAX_TIMEOUT_MS });
   const first = result.content[0];
   if (result.isError && first?.type === 'text' && first.text.startsWith('Fetch timed out after')) {
     const note =
       ` This hosted endpoint caps timeout_ms at ${HOSTED_MAX_TIMEOUT_MS} (${requested} was requested)` +
       `${CLAMP_REASON}; the local server (npx -y page2ai-mcp) accepts up to 60000.`;
-    return { ...result, content: [{ ...first, text: first.text + note }, ...result.content.slice(1)] };
+    return oneTextBlock({ ...result, content: [{ ...first, text: first.text + note }, ...result.content.slice(1)] });
   }
-  return result;
+  return oneTextBlock(result);
 }
 
 // mcp-handler v2 declares serverInfo as `{ name; version }` only, but the underlying
