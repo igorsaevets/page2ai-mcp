@@ -6,7 +6,9 @@
 // Limits: a 1 MB request body; per-client and global rate limits, and a cap on conversions running at
 // once (lib/limits.mts); a client that goes away stops its page fetch (runWithFetchSignal). On SIGTERM it
 // stops accepting, lets running requests finish for up to 25 s, and exits. One log line per request on
-// stdout with the target's hostname only: no full URLs, no page content, no client address.
+// stdout with the target's hostname only: no full URLs, no page content, no client address. One more
+// line (event "not-read") for each page the server could not read, refused by the site's robots.txt or
+// failed, again with host names only: core's hostOnlyEntry; privacy.html says what these lines hold.
 // Node 24 runs this TypeScript as is (type stripping): node server.mts
 import { createHmac, randomBytes } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
@@ -14,7 +16,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import type { AddressInfo } from 'node:net';
 import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { runWithFetchSignal } from '@page2ai/core';
+import { DEFAULT_UA, hostOnlyEntry, runWithFetchSignal, setFetchLogSink } from '@page2ai/core';
 import { handlePageToMarkdown } from '@page2ai/mcp/dist/tools/page-to-markdown.js';
 import { CORS_HEADERS, handleMcp, handleOptions, limitAnswer, type LimitRefusal } from './api/mcp.ts';
 import { ClientResolver, ConcurrencyGate, RateLimiter, type Client, type RateRefusal } from './lib/limits.mts';
@@ -431,10 +433,21 @@ try {
   process.exit(1);
 }
 
+// --- pages not read: one stdout line each (core 0.4.32+), set after the self-test ---------------------
+// The self-test's probes are refusals by design and are not logged. Our own address policy (reason
+// blocked-address: the SSRF guard and the port rule) is not a site's refusal or failure either: its
+// targets are internal addresses, which stay out of these lines. The Docker log is the only store on the
+// server; the operator copies these lines (host names only, no client tag) to his own computer.
+setFetchLogSink((e) => {
+  if (e.reason === 'blocked-address') return;
+  log({ event: 'not-read', ...hostOnlyEntry(e) });
+});
+
 server.listen(CONFIG.port, CONFIG.host, () => {
   log({
     event: 'listening',
     port: (server.address() as AddressInfo).port,
+    ua: DEFAULT_UA,
     limits: {
       perIp: CONFIG.perIp, perPlatformIp: CONFIG.perPlatformIp, global: CONFIG.global, ipv6Prefix: CONFIG.ipv6Prefix,
       maxConcurrent: CONFIG.maxConcurrent, perClient: CONFIG.perClient, maxBody: CONFIG.maxBody,

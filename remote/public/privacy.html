@@ -19,7 +19,7 @@
 </head>
 <body>
   <h1>Privacy Policy</h1>
-  <p><em>Service: Page2AI MCP hosted endpoint (<code>page2ai.igorsaevets.com</code>; until the move is complete also <code>page2ai-mcp-remote.vercel.app</code>). Effective: 2026-08-30.</em></p>
+  <p><em>Service: Page2AI MCP hosted endpoint (<code>page2ai.igorsaevets.com</code>; until the move is complete also <code>page2ai-mcp-remote.vercel.app</code>). Effective: 2026-08-30; updated 2026-12-02 (log lines about pages the server could not read).</em></p>
 
   <h2>Who operates this</h2>
   <p>
@@ -66,7 +66,9 @@
   <p>
     <strong>Nothing, by the application.</strong> No accounts, no databases, no
     fetched-page storage, no advertising or cross-site tracking, no analytics
-    cookies. Retention by the application is zero.
+    cookies. Retention by the application is zero. The only records are the log
+    lines described below; the lines about pages the server could not read hold
+    site hostnames and reasons, never a full URL and nothing about the client.
   </p>
 
   <h2>Infrastructure and logs (subprocessors)</h2>
@@ -82,8 +84,20 @@
     long it took, the <strong>hostname</strong> of the page asked for (never the
     full URL, never the page content) and a pseudonymous tag of the client that
     is derived with a key held only in memory and changes on every restart; it
-    logs no IP address. Server logs are rotated by size (at most about 100&nbsp;MB
-    per service) and overwritten as new requests arrive; no other copy is kept.
+    logs no IP address. For a page it could not read, the application writes one
+    more line: the time, the hostname of the page (never the full URL), the
+    reason (an HTTP status, an error code, or the rule in the site's own
+    robots.txt that refused it, with its line number; a rule such as
+    <code>Disallow: /search</code> can show how the path began), the hostnames
+    of any redirects, and the response headers that name a refusal
+    (<code>server</code>, <code>content-type</code>, <code>retry-after</code>,
+    <code>cf-mitigated</code>, <code>x-amzn-waf-action</code>,
+    <code>www-authenticate</code>). These lines carry no client tag and no client
+    IP address. Server logs are rotated by size (at most about 100&nbsp;MB
+    per service) and overwritten as new requests arrive. The operator copies only
+    the lines about pages not read to his own computer, to find and fix the pages
+    the service fails on, and deletes each copied line after 90 days; no other
+    copy is kept.
   </p>
   <p>
     <strong><code>page2ai-mcp-remote.vercel.app</code></strong> (the earlier
@@ -94,8 +108,9 @@
     on Vercel's schedule.
   </p>
   <p>
-    We do not enrich, export, <strong>sell or share</strong> these logs or any
-    personal information; we read logs only for abuse handling and debugging.
+    We do not enrich, <strong>sell or share</strong> these logs or any personal
+    information, and export nothing beyond the operator's own copy described
+    above; we read logs only for abuse handling and debugging.
     Because hosting is in the United States, requests from the EU/EEA are
     transferred to the US.
   </p>

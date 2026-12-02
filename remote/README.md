@@ -25,7 +25,9 @@ author (on Vercel, and on a container host behind Cloudflare). The local variant
   `/api/mcp`, the static pages, `/healthz`; a 1 MB body cap; per-client and global rate limits and a
   cap on conversions running at once (`lib/limits.mts`, `tests/limits.test.mts`); a client that goes
   away aborts its page fetch; graceful shutdown on SIGTERM; one log line per request with the
-  target's hostname only. Node 24 runs the TypeScript as is (`node server.mts`).
+  target's hostname only, and one `"event":"not-read"` line per page it could not read (core's
+  `hostOnlyEntry`: host names, the reason, no path or query; our own blocked-address refusals are not
+  written; `tests/not-read-log.test.mts`). Node 24 runs the TypeScript as is (`node server.mts`).
 - Limit answers (both hosts, `limitAnswer` in `api/mcp.ts`, `tests/limit-answers.test.mts`,
   `tests/server-limits.test.mts`): a request refused by a rate limit or by the conversion cap is
   answered with its own JSON-RPC id. A refused `tools/call` is a tool result with `isError` at HTTP 200
