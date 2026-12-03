@@ -73,5 +73,16 @@ export const directoryFor = (s: SignerState, host: string | undefined, path: str
   }
   const r = s.signer?.directoryResponse(h);
   if (!r) return { status: 404, headers: text, body: 'Not found\n' };
-  return { status: 200, headers: { ...r.headers, 'content-length': String(Buffer.byteLength(r.body, 'utf8')) }, body: r.body };
+  // no-transform: Cloudflare sits in front; a proxy that compressed the body would leave Content-Digest describing
+  // other bytes than the ones a verifier receives (RFC 9530 digests the content as sent).
+  const cache = r.headers['cache-control'] ?? 'max-age=3600';
+  return {
+    status: 200,
+    headers: {
+      ...r.headers,
+      'cache-control': /no-transform/.test(cache) ? cache : `${cache}, no-transform`,
+      'content-length': String(Buffer.byteLength(r.body, 'utf8')),
+    },
+    body: r.body,
+  };
 };

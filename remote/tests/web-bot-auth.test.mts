@@ -188,6 +188,7 @@ test('server.mts: the signed key directory at the well-known path, and at / on a
   assert.equal(d.status, 200);
   assert.equal(d.headers['content-type'], 'application/http-message-signatures-directory+json');
   assert.equal(Number(d.headers['content-length']), Buffer.byteLength(d.body));
+  assert.equal(d.headers['cache-control'], 'max-age=3600, no-transform', 'core\'s max-age kept, no proxy transform');
   const set = JSON.parse(d.body) as { keys: Record<string, unknown>[] };
   assert.equal(set.keys.length, 1);
   assert.equal(set.keys[0].x, k.x);
