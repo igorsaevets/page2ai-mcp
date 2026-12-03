@@ -16,9 +16,10 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import type { AddressInfo } from 'node:net';
 import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_UA, hostOnlyEntry, runWithFetchSignal, setFetchLogSink } from '@page2ai/core';
+import { DEFAULT_UA, getRequestSigner, hostOnlyEntry, runWithFetchSignal, setFetchLogSink, setRequestSigner } from '@page2ai/core';
 import { handlePageToMarkdown } from '@page2ai/mcp/dist/tools/page-to-markdown.js';
-import { CORS_HEADERS, handleMcp, handleOptions, limitAnswer, type LimitRefusal } from './api/mcp.ts';
+import { CORS_HEADERS, SITE_ORIGIN, handleMcp, handleOptions, limitAnswer, type LimitRefusal } from './api/mcp.ts';
+import { directoryFor, loadSigner } from './lib/web-bot-auth.mts';
 import { ClientResolver, ConcurrencyGate, RateLimiter, type Client, type RateRefusal } from './lib/limits.mts';
 
 const ROOT = fileURLToPath(new URL('.', import.meta.url));
@@ -340,6 +341,13 @@ const handleApi = async (req: IncomingMessage, res: ServerResponse, entry: Recor
 let shuttingDown = false;
 const inflight = new Set<ServerResponse>();
 
+// --- Web Bot Auth (core 0.4.34+; lib/web-bot-auth.mts): with PAGE2AI_WBA_KEY + PAGE2AI_WBA_AGENT, core signs the
+// page and robots.txt requests of every tool call (one core copy: the self-test refuses a second one under
+// @page2ai/mcp, where setRequestSigner would not reach) and this server serves the signed key directory.
+const wba = loadSigner(process.env);
+if (wba.signer) setRequestSigner(wba.signer);
+const SITE_HOST = new URL(SITE_ORIGIN).host;
+
 const server = createServer((req, res) => {
   const started = performance.now();
   const path = (req.url ?? '/').split('?')[0];
@@ -358,6 +366,12 @@ const server = createServer((req, res) => {
   }
   if (path === '/healthz') {
     sendText(res, 200, 'ok\n');
+    return;
+  }
+  const directory = directoryFor(wba, req.headers.host, path, req.method ?? 'GET', SITE_HOST);
+  if (directory) {
+    res.writeHead(directory.status, directory.headers);
+    res.end(req.method === 'HEAD' ? undefined : directory.body);
     return;
   }
   const work = path === '/api/mcp'
@@ -448,6 +462,9 @@ server.listen(CONFIG.port, CONFIG.host, () => {
     event: 'listening',
     port: (server.address() as AddressInfo).port,
     ua: DEFAULT_UA,
+    // Read back from core, the copy the tool's fetch uses: the key core signs with, by its keyid (the public key's
+    // thumbprint). The key itself is never printed.
+    wba: { state: wba.state, keyid: getRequestSigner()?.keyid, agent: getRequestSigner()?.signatureAgent },
     limits: {
       perIp: CONFIG.perIp, perPlatformIp: CONFIG.perPlatformIp, global: CONFIG.global, ipv6Prefix: CONFIG.ipv6Prefix,
       maxConcurrent: CONFIG.maxConcurrent, perClient: CONFIG.perClient, maxBody: CONFIG.maxBody,

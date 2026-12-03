@@ -155,6 +155,9 @@ export async function handleHosted(args: unknown, handle: typeof handlePageToMar
 // directories (LobeHub, Cursor Directory, MCP Registry, mcp.pub) read verbatim to render
 // server cards. The assignment goes through a variable so TS excess-property check is
 // evaluated at the wider inferred type, and the cast then narrows to the declared shape.
+/** The server's own site: its pages stay at '/', even if it also names the Web Bot Auth key directory. */
+export const SITE_ORIGIN = 'https://page2ai.igorsaevets.com';
+
 const serverInfoWithMetadata = {
   name: 'page2ai-mcp-remote',
   version: '0.2.0',
@@ -163,7 +166,7 @@ const serverInfoWithMetadata = {
     'Convert any webpage URL to clean Markdown for ChatGPT, Claude, and Gemini ' +
     'context. Preserves code blocks with language hints, tables, and reading structure. ' +
     'Zero telemetry, MIT-licensed. Hosted variant of @page2ai/mcp.',
-  websiteUrl: 'https://page2ai.igorsaevets.com',
+  websiteUrl: SITE_ORIGIN,
 };
 
 const mcp = createMcpHandler(
