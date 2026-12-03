@@ -89,6 +89,14 @@ minute), `PAGE2AI_RATE_IPV6_PREFIX` 64, `PAGE2AI_MAX_CONCURRENT` 4, `PAGE2AI_MAX
 2, `PAGE2AI_MAX_BODY_BYTES` 1048576, `PAGE2AI_SHUTDOWN_GRACE_MS` 25000. The client address is read
 from `X-Real-IP`, which the proxy in front sets; the Vercel function keeps its own limiter.
 
+Signed requests (Web Bot Auth, core 0.4.34+), off unless both are set: `PAGE2AI_WBA_KEY`, an Ed25519
+private key as a JWK (its JSON, or that JSON in base64url; never in code, git or the image), and
+`PAGE2AI_WBA_AGENT`, the https origin that names the bot. Core then signs the page and robots.txt
+requests of every tool call (RFC 9421, `Signature-Agent` as a bare string), and the server serves the
+signed key directory at `/.well-known/http-message-signatures-directory` on that origin's host, and at
+`/` too when that host is not the site's own. A key it cannot read leaves the server unsigned; the
+`listening` line says why, and names the keyid core signs with, never the key.
+
 ## Deploy (Vercel)
 
 Deployed as a separate Vercel project (`page2ai-mcp-remote`) with root
