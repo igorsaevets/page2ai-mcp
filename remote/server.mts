@@ -6,17 +6,21 @@
 // Limits: a 1 MB request body; per-client and global rate limits, and a cap on conversions running at
 // once (lib/limits.mts); a client that goes away stops its page fetch (runWithFetchSignal). On SIGTERM it
 // stops accepting, lets running requests finish for up to 25 s, and exits. One log line per request on
-// stdout with the target's hostname only: no full URLs, no page content, no client address.
+// stdout with the target's hostname only: no full URLs, no page content, no client address. One more
+// line (event "not-read") for each page the server could not read, refused by the site's robots.txt or
+// failed, again with host names only: core's hostOnlyEntry; privacy.html says what these lines hold.
 // Node 24 runs this TypeScript as is (type stripping): node server.mts
 import { createHmac, randomBytes } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { runWithFetchSignal } from '@page2ai/core';
+import { DEFAULT_UA, getRequestSigner, hostOnlyEntry, runWithFetchSignal, setFetchLogSink, setRequestSigner } from '@page2ai/core';
 import { handlePageToMarkdown } from '@page2ai/mcp/dist/tools/page-to-markdown.js';
-import { CORS_HEADERS, handleMcp, handleOptions } from './api/mcp.ts';
-import { ClientResolver, ConcurrencyGate, RateLimiter, type Client } from './lib/limits.mts';
+import { CORS_HEADERS, SITE_ORIGIN, handleMcp, handleOptions, limitAnswer, type LimitRefusal } from './api/mcp.ts';
+import { directoryFor, loadSigner } from './lib/web-bot-auth.mts';
+import { ClientResolver, ConcurrencyGate, RateLimiter, type Client, type RateRefusal } from './lib/limits.mts';
 
 const ROOT = fileURLToPath(new URL('.', import.meta.url));
 
@@ -29,7 +33,8 @@ const intEnv = (name: string, fallback: number, min = 0): number => {
 };
 
 const CONFIG = {
-  port: intEnv('PORT', 3000, 1),
+  // 0 takes a free port (the tests); the 'listening' line names the port taken.
+  port: intEnv('PORT', 3000, 0),
   host: process.env.HOST?.trim() || '0.0.0.0',
   maxBody: intEnv('PAGE2AI_MAX_BODY_BYTES', 1024 * 1024, 1024),
   perIp: intEnv('PAGE2AI_RATE_PER_IP', 30, 1),
@@ -52,6 +57,11 @@ const TYPES: Record<string, string> = {
   '.mp4': 'video/mp4',
   '.json': 'application/json',
   '.txt': 'text/plain; charset=utf-8',
+  // The site icon: the Claude directory and Claude show the favicon of the server's URL as the
+  // connector's icon (portal, «Icon», 2026-11-22).
+  '.ico': 'image/x-icon',
+  '.png': 'image/png',
+  '.svg': 'image/svg+xml',
 };
 const staticFiles = new Map<string, StaticFile>();
 const loadStatic = (dir: string): void => {
@@ -78,8 +88,12 @@ if (index) staticFiles.set('/', index);
 const ranges = JSON.parse(readFileSync(join(ROOT, 'lib', 'platform-ranges.json'), 'utf8')) as {
   openai: string[];
   anthropic: string[];
+  google: string[];
 };
-const clients = new ClientResolver({ openai: ranges.openai, anthropic: ranges.anthropic }, CONFIG.ipv6Prefix);
+const clients = new ClientResolver(
+  { openai: ranges.openai, anthropic: ranges.anthropic, google: ranges.google },
+  CONFIG.ipv6Prefix,
+);
 const limiter = new RateLimiter({ perIp: CONFIG.perIp, perPlatformIp: CONFIG.perPlatformIp, global: CONFIG.global });
 const gate = new ConcurrencyGate(CONFIG.maxConcurrent, CONFIG.perClient);
 
@@ -97,7 +111,33 @@ const clientIp = (req: IncomingMessage): string =>
   '';
 
 // --- helpers ------------------------------------------------------------------------------------------
+// For an answer whose request id cannot be known (an oversized body is never read): JSON-RPC says null.
 const rpcError = (code: number, message: string): string => JSON.stringify({ jsonrpc: '2.0', error: { code, message }, id: null });
+
+// The largest body whose request ids a refusal reads (a tools/call of this tool is under 10 KB).
+const REFUSAL_PARSE_MAX = 64 * 1024;
+const LOCAL_SERVER = 'or run the local server (npx -y page2ai-mcp), which has no such limit.';
+const BUSY: LimitRefusal = {
+  status: 503,
+  code: -32000,
+  message: 'Page2AI is busy: try again in a few seconds.',
+  toolText: 'Page2AI is busy: the hosted endpoint is converting as many pages as it allows at once. ' +
+    'Retry in a few seconds, ' + LOCAL_SERVER,
+};
+const rateLimited = (why: RateRefusal, seconds: number): LimitRefusal => ({
+  status: 429,
+  code: -32000,
+  message: `Rate limited: try again in ${seconds} seconds.`,
+  toolText: why.scope === 'global'
+    ? `Page2AI's hosted endpoint refused this call: it has reached its limit of ${why.limit} requests a minute ` +
+      `for all callers. Retry in about ${seconds} seconds, ${LOCAL_SERVER}`
+    : `Page2AI's hosted endpoint refused this call: the network address it came from has sent ${why.limit} ` +
+      `requests in the last minute, the most it allows. Retry in about ${seconds} seconds, ${LOCAL_SERVER}`,
+});
+
+// Google's MCP calls carry this User-Agent (developers.google.com/connected-apps/mcp/mcp-flow). Logged only,
+// never trusted: a Google call from an address outside the published ranges shows the list is stale.
+const fromGoogleUa = (req: IncomingMessage): boolean => req.headers['user-agent'] === 'Google';
 
 interface RpcInfo { method?: string; id?: unknown; toolCall: boolean; target?: string }
 const rpcInfo = (body: Buffer): RpcInfo => {
@@ -220,6 +260,7 @@ const handleApi = async (req: IncomingMessage, res: ServerResponse, entry: Recor
   const client = clients.resolve(clientIp(req));
   entry.c = tagOf(client);
   if (client.platform) entry.pf = client.platform;
+  if (fromGoogleUa(req)) entry.ua = 'google';
 
   let body: Buffer | undefined;
   if (method === 'POST') {
@@ -234,35 +275,38 @@ const handleApi = async (req: IncomingMessage, res: ServerResponse, entry: Recor
       return;
     }
   }
+  const noteRpc = (info: RpcInfo): RpcInfo => {
+    if (info.method) entry.rpc = info.method;
+    if (info.target) entry.host = info.target;
+    return info;
+  };
+  // A refusal answers every request in the body with its own id (limitAnswer in api/mcp.ts, P2A-106). It
+  // costs at most one parse of a small body: past REFUSAL_PARSE_MAX (no request this tool takes comes near
+  // it) the id is not read and the answer says null, so a flood of refused large bodies stays cheap.
+  const small = body !== undefined && body.length <= REFUSAL_PARSE_MAX ? body : undefined;
+  const refuse = (refusal: LimitRefusal, retryAfter: string): void => {
+    const answer = limitAnswer(small?.toString('utf8'), refusal);
+    res.writeHead(answer.status, { 'content-type': 'application/json', 'retry-after': retryAfter, ...CORS_HEADERS });
+    res.end(answer.body);
+  };
   if (!limiter.take(client)) {
+    if (small) noteRpc(rpcInfo(small));
+    const why = limiter.refusal(client);
+    const seconds = Math.max(1, Math.ceil(why.retryAfterMs / 1000));
     entry.note = 'rate-limited';
-    res.writeHead(429, { 'content-type': 'application/json', 'retry-after': '60', ...CORS_HEADERS });
-    res.end(rpcError(-32000, 'Rate limited: try again in a minute.'));
+    if (why.scope === 'global') entry.scope = 'global';
+    refuse(rateLimited(why, seconds), String(seconds));
     return;
   }
 
-  const info = body ? rpcInfo(body) : { toolCall: false } as RpcInfo;
-  if (info.method) entry.rpc = info.method;
-  if (info.target) entry.host = info.target;
-
+  // Every accepted request is parsed, whatever its size: the conversion gate must see each tools/call.
+  const info = noteRpc(body ? rpcInfo(body) : { toolCall: false } as RpcInfo);
   let release: (() => void) | null = null;
   if (info.toolCall) {
     release = gate.acquire(client);
     if (!release) {
       entry.note = 'busy';
-      res.writeHead(200, { 'content-type': 'application/json', ...CORS_HEADERS });
-      res.end(JSON.stringify({
-        jsonrpc: '2.0',
-        id: info.id ?? null,
-        result: {
-          isError: true,
-          content: [{
-            type: 'text',
-            text: 'Page2AI is busy: the hosted endpoint is converting as many pages as it allows at once. ' +
-              'Retry in a few seconds, or run the local server (npx -y page2ai-mcp), which has no such limit.',
-          }],
-        },
-      }));
+      refuse(BUSY, '5');
       return;
     }
   }
@@ -297,6 +341,13 @@ const handleApi = async (req: IncomingMessage, res: ServerResponse, entry: Recor
 let shuttingDown = false;
 const inflight = new Set<ServerResponse>();
 
+// --- Web Bot Auth (core 0.4.34+; lib/web-bot-auth.mts): with PAGE2AI_WBA_KEY + PAGE2AI_WBA_AGENT, core signs the
+// page and robots.txt requests of every tool call (one core copy: the self-test refuses a second one under
+// @page2ai/mcp, where setRequestSigner would not reach) and this server serves the signed key directory.
+const wba = loadSigner(process.env);
+if (wba.signer) setRequestSigner(wba.signer);
+const SITE_HOST = new URL(SITE_ORIGIN).host;
+
 const server = createServer((req, res) => {
   const started = performance.now();
   const path = (req.url ?? '/').split('?')[0];
@@ -315,6 +366,12 @@ const server = createServer((req, res) => {
   }
   if (path === '/healthz') {
     sendText(res, 200, 'ok\n');
+    return;
+  }
+  const directory = directoryFor(wba, req.headers.host, path, req.method ?? 'GET', SITE_HOST);
+  if (directory) {
+    res.writeHead(directory.status, directory.headers);
+    res.end(req.method === 'HEAD' ? undefined : directory.body);
     return;
   }
   const work = path === '/api/mcp'
@@ -390,10 +447,24 @@ try {
   process.exit(1);
 }
 
+// --- pages not read: one stdout line each (core 0.4.32+), set after the self-test ---------------------
+// The self-test's probes are refusals by design and are not logged. Our own address policy (reason
+// blocked-address: the SSRF guard and the port rule) is not a site's refusal or failure either: its
+// targets are internal addresses, which stay out of these lines. The Docker log is the only store on the
+// server; the operator copies these lines (host names only, no client tag) to his own computer.
+setFetchLogSink((e) => {
+  if (e.reason === 'blocked-address') return;
+  log({ event: 'not-read', ...hostOnlyEntry(e) });
+});
+
 server.listen(CONFIG.port, CONFIG.host, () => {
   log({
     event: 'listening',
-    port: CONFIG.port,
+    port: (server.address() as AddressInfo).port,
+    ua: DEFAULT_UA,
+    // Read back from core, the copy the tool's fetch uses: the key core signs with, by its keyid (the public key's
+    // thumbprint). The key itself is never printed.
+    wba: { state: wba.state, keyid: getRequestSigner()?.keyid, agent: getRequestSigner()?.signatureAgent },
     limits: {
       perIp: CONFIG.perIp, perPlatformIp: CONFIG.perPlatformIp, global: CONFIG.global, ipv6Prefix: CONFIG.ipv6Prefix,
       maxConcurrent: CONFIG.maxConcurrent, perClient: CONFIG.perClient, maxBody: CONFIG.maxBody,
@@ -401,6 +472,9 @@ server.listen(CONFIG.port, CONFIG.host, () => {
     ports: process.env.PAGE2AI_ALLOWED_PORTS ?? 'any',
     extraBlocked: process.env.PAGE2AI_EXTRA_BLOCKED_IPS?.split(',').filter((s) => s.trim()).length ?? 0,
     maxTimeoutMs: process.env.PAGE2AI_MAX_TIMEOUT_MS ?? '20000 (default)',
-    platformRanges: { fetched: (ranges as { fetched?: string }).fetched, openai: ranges.openai.length, anthropic: ranges.anthropic.length },
+    platformRanges: {
+      fetched: (ranges as { fetched?: string }).fetched,
+      openai: ranges.openai.length, anthropic: ranges.anthropic.length, google: ranges.google.length,
+    },
   });
 });

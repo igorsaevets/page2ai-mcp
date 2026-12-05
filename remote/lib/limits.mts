@@ -2,10 +2,10 @@
 // may make per minute, and how many conversions may run at once. Pure: no I/O, so tests drive it with
 // their own clock. The Vercel function (api/mcp.ts) keeps its own per-instance limiter.
 //
-// One process holds the only window here, so the global cap is a cap on the whole endpoint. ChatGPT and
-// Claude call MCP servers from their companies' servers, so many users share a few of their addresses:
-// addresses in the platforms' published egress ranges (lib/platform-ranges.json) get a larger per-IP
-// bucket and may use every conversion slot. IPv6 clients are counted per prefix (/64 by default): one
+// One process holds the only window here, so the global cap is a cap on the whole endpoint. ChatGPT,
+// Claude and Gemini call MCP servers from their companies' servers, so many users share a few of their
+// addresses: addresses in the platforms' published egress ranges (lib/platform-ranges.json) get a larger
+// per-IP bucket and may use every conversion slot. IPv6 clients are counted per prefix (/64 by default): one
 // subscriber usually holds a whole /64 and could otherwise rotate addresses inside it.
 import { BlockList, isIP } from 'node:net';
 
@@ -16,7 +16,7 @@ export interface PlatformRanges {
 export interface Client {
   /** Rate-limit key: the IPv4 address, the IPv6 prefix, or "unknown". */
   key: string;
-  /** "openai" / "anthropic" when the address is in that platform's published egress ranges. */
+  /** "openai" / "anthropic" / "google" when the address is in that platform's published egress ranges. */
   platform: string | null;
 }
 
@@ -124,6 +124,27 @@ export class RateLimiter {
     entry.count += 1;
     return entry.count <= limit;
   }
+
+  /**
+   * Why take() just refused this client, and when the window that refused it ends. Call it right after a
+   * false from take(): the global window is checked first, as take() does.
+   */
+  refusal(client: Client, now = Date.now()): RateRefusal {
+    if (this.globalWindow.count > this.limits.global) {
+      return { scope: 'global', limit: this.limits.global, retryAfterMs: Math.max(0, this.globalWindow.resetAt - now) };
+    }
+    const limit = client.platform ? this.limits.perPlatformIp : this.limits.perIp;
+    const resetAt = this.hits.get(client.key)?.resetAt ?? now;
+    return { scope: 'client', limit, retryAfterMs: Math.max(0, resetAt - now) };
+  }
+}
+
+export interface RateRefusal {
+  /** "global": the whole endpoint is at its cap; "client": this client's address (or IPv6 prefix) is. */
+  scope: 'global' | 'client';
+  /** Requests a window allows at that scope. */
+  limit: number;
+  retryAfterMs: number;
 }
 
 // Conversions running at once: a few 10 MB pages must not exhaust the container's memory. A client may
