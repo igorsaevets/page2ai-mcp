@@ -1,9 +1,9 @@
 {
- "fetched": "2026-12-03",
+ "fetched": "2026-12-05",
  "sources": {
   "openai": {
    "url": "https://openai.com/chatgpt-connectors.json",
-   "creationTime": "2026-11-25T07:22:21.491929",
+   "creationTime": "2026-12-04T02:21:41.540707",
    "doc": "https://developers.openai.com/api/docs/guides/ip-addresses"
   },
   "anthropic": {
@@ -70,7 +70,6 @@
   "135.13.64.240/28",
   "135.220.208.92/32",
   "135.220.73.208/28",
-  "135.222.99.32/28",
   "135.233.181.16/28",
   "135.234.27.89/32",
   "135.237.133.48/28",
