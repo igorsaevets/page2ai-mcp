@@ -19,7 +19,7 @@
 </head>
 <body>
   <h1>Privacy Policy</h1>
-  <p><em>Service: Page2AI MCP hosted endpoint (<code>page2ai.igorsaevets.com</code>; until the move is complete also <code>page2ai-mcp-remote.vercel.app</code>). Effective: 2026-08-30; updated 2026-12-02 (log lines about pages the server could not read).</em></p>
+  <p><em>Service: Page2AI MCP hosted endpoint (<code>page2ai.igorsaevets.com</code>; until the move is complete also <code>page2ai-mcp-remote.vercel.app</code>). Effective: 2026-08-30; updated 2026-12-05 (the Web Bot Auth signature on requests to websites; 2026-12-02: log lines about pages the server could not read).</em></p>
 
   <h2>Who operates this</h2>
   <p>
@@ -53,7 +53,15 @@
   <p>
     One recipient is inherent to the design: <strong>the website you ask us to
     convert</strong> receives an ordinary HTTP request from this server (with
-    this service's user-agent), exactly as it would from any visitor.
+    this service's user-agent), as it would from any visitor. Since 2026-12-03
+    each https request for a page or its site's robots.txt also carries a
+    <a href="https://page2ai.net/fetcher/#signed-requests-web-bot-auth">Web Bot
+    Auth signature</a> (HTTP Message Signatures, RFC 9421), so the site can check
+    that it came from this service. The signature covers the request's method,
+    host and path, names this service's public key directory
+    (<code>https://fetcher.page2ai.net</code>) and holds two timestamps and a random
+    value. Nothing in it identifies you: no IP address, account, assistant or
+    client tag.
   </p>
   <p class="note">
     Do not submit URLs that embed credentials, session tokens, API keys, or signed
