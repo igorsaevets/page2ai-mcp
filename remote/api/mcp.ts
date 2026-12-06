@@ -7,10 +7,26 @@ import { createMcpHandler } from 'mcp-handler';
 // The hosted definition is the contract the ChatGPT plugin was reviewed with (a URL only,
 // no Agent Bridge); the local server's own definition also takes `html` and names the bridge.
 import {
-  pageToMarkdownHostedDefinition,
+  pageToMarkdownHostedDefinition as publishedHostedDefinition,
   pageToMarkdownHostedInputSchema,
   handlePageToMarkdown,
 } from '@page2ai/mcp/dist/tools/page-to-markdown.js';
+
+// The definition this endpoint lists. The published package (0.10.1) still carries two things the
+// Claude directory's connector review flags, fixed in the repo's src for the next release: no
+// `annotations.title` (the checklist wants it even beside a top-level `title`), and a sentence that
+// names another tool («read those through a browser tool instead»; the compliance step confirms that
+// descriptions hold no instructions about other tools). Both edits are no-ops on a package that has
+// them. tests/hosted-definition.test.mts pins the result to the src copy's sha (777959437edc).
+export const OTHER_TOOL_SENTENCE = '; read those through a browser tool instead.';
+export const patchHostedDefinition = <
+  T extends { title: string; description: string; annotations: Record<string, unknown> },
+>(d: T): T => ({
+  ...d,
+  description: d.description.replace(OTHER_TOOL_SENTENCE, '.'),
+  annotations: { title: d.title, ...d.annotations },
+});
+export const pageToMarkdownHostedDefinition = patchHostedDefinition(publishedHostedDefinition);
 
 // A public endpoint that fetches arbitrary URLs is an open fetch-proxy by
 // definition, so it rate-limits itself even before any platform WAF rules.
@@ -88,7 +104,29 @@ async function refuseHtml(req: Request): Promise<Response | null> {
   );
 }
 
-async function handleHosted(args: unknown) {
+// One text block per result (P2A-109). The shared handler returns the page and its notes as separate text
+// blocks, [body, ...notes]: on this endpoint a query's «Showing 24 of 39 sections matching …», a redirect, or
+// «No readable text came out of this page». Clients keep different parts of such a result: on 2026-11-30 the
+// Gemini app passed its model only the LAST block, the note, without the 72,628 characters of page before it
+// (synchronicity-labs/mcp-server PR #219 saw the same), and Claude Code over HTTP has kept only the FIRST one
+// (anthropics/claude-code#89630). So every result leaves this endpoint as one text block, the notes first,
+// each its own paragraph, then the body: a client that keeps only the start of a long result still tells the
+// model what it got. isError, non-text blocks and every other field stay as they are; one block comes back as it
+// is. The local server (stdio) keeps its separate blocks, which Claude Code passes on (T326).
+type ContentBlock = { type: string; text?: unknown };
+type TextBlock = ContentBlock & { type: 'text'; text: string };
+export function oneTextBlock<R extends { content: ContentBlock[] }>(result: R): R {
+  const texts = result.content.filter((b): b is TextBlock => b.type === 'text' && typeof b.text === 'string');
+  if (texts.length < 2) return result;
+  const [body, ...notes] = texts;
+  const joined: TextBlock = { ...body, text: [...notes.map((n) => n.text), body.text].join('\n\n') };
+  const inText = new Set<ContentBlock>(texts);
+  const content = result.content.flatMap((b): ContentBlock[] => (b === body ? [joined] : inText.has(b) ? [] : [b]));
+  return { ...result, content } as R;
+}
+
+// `handle` is the shared handler; a test passes one that converts HTML it holds, so no page is fetched.
+export async function handleHosted(args: unknown, handle: typeof handlePageToMarkdown = handlePageToMarkdown) {
   // Parsed against the hosted contract, so nothing outside it (an `html`) reaches the
   // shared handler, which would accept it.
   const parsed = pageToMarkdownHostedInputSchema.safeParse(args);
@@ -97,18 +135,18 @@ async function handleHosted(args: unknown) {
     return { isError: true, content: [{ type: 'text' as const, text: `Invalid input: ${msg}` }] };
   }
   if (parsed.data.timeout_ms <= HOSTED_MAX_TIMEOUT_MS) {
-    return handlePageToMarkdown(parsed.data);
+    return oneTextBlock(await handle(parsed.data));
   }
   const requested = parsed.data.timeout_ms;
-  const result = await handlePageToMarkdown({ ...parsed.data, timeout_ms: HOSTED_MAX_TIMEOUT_MS });
+  const result = await handle({ ...parsed.data, timeout_ms: HOSTED_MAX_TIMEOUT_MS });
   const first = result.content[0];
   if (result.isError && first?.type === 'text' && first.text.startsWith('Fetch timed out after')) {
     const note =
       ` This hosted endpoint caps timeout_ms at ${HOSTED_MAX_TIMEOUT_MS} (${requested} was requested)` +
       `${CLAMP_REASON}; the local server (npx -y page2ai-mcp) accepts up to 60000.`;
-    return { ...result, content: [{ ...first, text: first.text + note }, ...result.content.slice(1)] };
+    return oneTextBlock({ ...result, content: [{ ...first, text: first.text + note }, ...result.content.slice(1)] });
   }
-  return result;
+  return oneTextBlock(result);
 }
 
 // mcp-handler v2 declares serverInfo as `{ name; version }` only, but the underlying
@@ -117,6 +155,9 @@ async function handleHosted(args: unknown) {
 // directories (LobeHub, Cursor Directory, MCP Registry, mcp.pub) read verbatim to render
 // server cards. The assignment goes through a variable so TS excess-property check is
 // evaluated at the wider inferred type, and the cast then narrows to the declared shape.
+/** The server's own site: its pages stay at '/', even if it also names the Web Bot Auth key directory. */
+export const SITE_ORIGIN = 'https://page2ai.igorsaevets.com';
+
 const serverInfoWithMetadata = {
   name: 'page2ai-mcp-remote',
   version: '0.2.0',
@@ -125,7 +166,7 @@ const serverInfoWithMetadata = {
     'Convert any webpage URL to clean Markdown for ChatGPT, Claude, and Gemini ' +
     'context. Preserves code blocks with language hints, tables, and reading structure. ' +
     'Zero telemetry, MIT-licensed. Hosted variant of @page2ai/mcp.',
-  websiteUrl: 'https://page2ai.igorsaevets.com',
+  websiteUrl: SITE_ORIGIN,
 };
 
 const mcp = createMcpHandler(
@@ -201,6 +242,58 @@ export async function handleMcp(req: Request): Promise<Response> {
   });
 }
 
+// --- answers to a request that a limit refuses ----------------------------------------------------------
+// Each refused request is answered with its own id. JSON-RPC 2.0 allows a null id only when the id could
+// not be read, and the 2026-07-28 Streamable HTTP spec answers request-level refusals (400, 404) with a
+// JSON-RPC error that carries the request's id; until 2026-11-30 the rate-limit answers here and in
+// server.mts said `"id": null` (P2A-106). A refused tools/call comes back as a tool result with isError,
+// the form MCP clients hand to the model (spec, tools, «Error Handling»), so the model reads why and what to
+// do; it goes out with HTTP 200, because SDK clients turn any other status into a transport error before
+// reading the body. Any other request gets a JSON-RPC error at the refusal's own status. A body with no
+// request in it (notifications only, or JSON that does not parse) gets that status and an error with a
+// null id, as the transport spec allows for a notification the server cannot accept.
+export interface LimitRefusal {
+  /** HTTP status of a refusal that is not a tool result (429 rate limit, 503 busy). */
+  status: number;
+  /** The JSON-RPC error for a request other than tools/call. */
+  code: number;
+  message: string;
+  /** The text a refused tools/call returns, for the model to read. */
+  toolText: string;
+}
+
+type RequestLike = { id: string | number; method: string };
+const isRequest = (m: unknown): m is RequestLike => {
+  const { id, method } = (m ?? {}) as { id?: unknown; method?: unknown };
+  return typeof method === 'string' && (typeof id === 'string' || (typeof id === 'number' && Number.isFinite(id)));
+};
+
+export function limitAnswer(body: string | undefined, refusal: LimitRefusal): { status: number; body: string } {
+  const bare = {
+    status: refusal.status,
+    body: JSON.stringify({ jsonrpc: '2.0', error: { code: refusal.code, message: refusal.message }, id: null }),
+  };
+  let message: unknown;
+  try {
+    message = body === undefined ? undefined : JSON.parse(body);
+  } catch {
+    return bare;
+  }
+  const batch = Array.isArray(message);
+  const requests = (batch ? (message as unknown[]) : [message]).filter(isRequest);
+  if (requests.length === 0) return bare;
+  const answers = requests.map((r) => r.method === 'tools/call'
+    ? { jsonrpc: '2.0', id: r.id, result: { isError: true, content: [{ type: 'text', text: refusal.toolText }] } }
+    : { jsonrpc: '2.0', id: r.id, error: { code: refusal.code, message: refusal.message } });
+  // A batch (protocol 2025-03-26 only) is one JSON-RPC response array: HTTP 200 whatever it holds.
+  if (batch) return { status: 200, body: JSON.stringify(answers) };
+  return { status: requests[0].method === 'tools/call' ? 200 : refusal.status, body: JSON.stringify(answers[0]) };
+}
+
+const RATE_LIMITED_TOOL_TEXT =
+  "Page2AI's hosted endpoint refused this call: it received too many requests in the last minute. " +
+  'Retry in about a minute, or run the local server (npx -y page2ai-mcp), which has no such limit.';
+
 async function withLimit(req: Request): Promise<Response> {
   // Refused before it counts against the limit, as before handleMcp was split out.
   if (!originAllowed(req.headers.get('origin'))) return forbiddenOrigin();
@@ -212,17 +305,17 @@ async function withLimit(req: Request): Promise<Response> {
     req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
     'unknown';
   if (limited(ip)) {
-    return new Response(
-      JSON.stringify({
-        jsonrpc: '2.0',
-        error: { code: -32000, message: 'Rate limited: try again in a minute.' },
-        id: null,
-      }),
-      {
-        status: 429,
-        headers: { 'content-type': 'application/json', 'retry-after': '60', ...CORS_HEADERS },
-      },
-    );
+    const body = req.method === 'POST' ? await req.text().catch(() => undefined) : undefined;
+    const answer = limitAnswer(body, {
+      status: 429,
+      code: -32000,
+      message: 'Rate limited: try again in a minute.',
+      toolText: RATE_LIMITED_TOOL_TEXT,
+    });
+    return new Response(answer.body, {
+      status: answer.status,
+      headers: { 'content-type': 'application/json', 'retry-after': '60', ...CORS_HEADERS },
+    });
   }
   return handleMcp(req);
 }

@@ -25,10 +25,21 @@ author (on Vercel, and on a container host behind Cloudflare). The local variant
   `/api/mcp`, the static pages, `/healthz`; a 1 MB body cap; per-client and global rate limits and a
   cap on conversions running at once (`lib/limits.mts`, `tests/limits.test.mts`); a client that goes
   away aborts its page fetch; graceful shutdown on SIGTERM; one log line per request with the
-  target's hostname only. Node 24 runs the TypeScript as is (`node server.mts`).
-- `lib/platform-ranges.json` — the published egress ranges of OpenAI (ChatGPT connectors) and
-  Anthropic (outbound, MCP tool calls), which get a larger per-IP bucket because many users share
-  them; refresh with `node scripts/update-platform-ranges.mjs` before a deploy.
+  target's hostname only, and one `"event":"not-read"` line per page it could not read (core's
+  `hostOnlyEntry`: host names, the reason, no path or query; our own blocked-address refusals are not
+  written; `tests/not-read-log.test.mts`). Node 24 runs the TypeScript as is (`node server.mts`).
+- Limit answers (both hosts, `limitAnswer` in `api/mcp.ts`, `tests/limit-answers.test.mts`,
+  `tests/server-limits.test.mts`): a request refused by a rate limit or by the conversion cap is
+  answered with its own JSON-RPC id. A refused `tools/call` is a tool result with `isError` at HTTP 200
+  (the model reads why and when to retry); any other request gets a JSON-RPC error at HTTP 429 (503
+  when busy) with `Retry-After`; a body without a request (a notification) gets the status and a null
+  id. Only the 413 answer to an oversized body keeps a null id: that body is never read.
+- `lib/platform-ranges.json` — the published egress ranges of OpenAI (ChatGPT connectors),
+  Anthropic (outbound, MCP tool calls) and Google (the Connected Apps MCP guide's allowlisting
+  appendix, Gemini's apps), which get a larger per-IP bucket because many users share them; refresh
+  with `node scripts/update-platform-ranges.mjs` before a deploy (`--check` compares without writing).
+  Requests with `User-Agent: Google` are logged `ua: google`; one without `pf: google` means the
+  Google list is stale.
 - `public/index.html` — human-readable landing + privacy note; full pages at
   `/privacy.html`, `/terms.html`, `/support.html`.
 - `scripts/local-serve.mts` — runs the exact function on `localhost:3999`.
@@ -77,6 +88,14 @@ defaults: `PAGE2AI_RATE_PER_IP` 30, `PAGE2AI_RATE_PER_PLATFORM_IP` 120, `PAGE2AI
 minute), `PAGE2AI_RATE_IPV6_PREFIX` 64, `PAGE2AI_MAX_CONCURRENT` 4, `PAGE2AI_MAX_CONCURRENT_PER_CLIENT`
 2, `PAGE2AI_MAX_BODY_BYTES` 1048576, `PAGE2AI_SHUTDOWN_GRACE_MS` 25000. The client address is read
 from `X-Real-IP`, which the proxy in front sets; the Vercel function keeps its own limiter.
+
+Signed requests (Web Bot Auth, core 0.4.34+), off unless both are set: `PAGE2AI_WBA_KEY`, an Ed25519
+private key as a JWK (its JSON, or that JSON in base64url; never in code, git or the image), and
+`PAGE2AI_WBA_AGENT`, the https origin that names the bot. Core then signs the page and robots.txt
+requests of every tool call (RFC 9421, `Signature-Agent` as a bare string), and the server serves the
+signed key directory at `/.well-known/http-message-signatures-directory` on that origin's host, and at
+`/` too when that host is not the site's own. A key it cannot read leaves the server unsigned; the
+`listening` line says why, and names the keyid core signs with, never the key.
 
 ## Deploy (Vercel)
 
