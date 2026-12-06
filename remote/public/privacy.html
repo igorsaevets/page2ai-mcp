@@ -19,7 +19,7 @@
 </head>
 <body>
   <h1>Privacy Policy</h1>
-  <p><em>Service: Page2AI MCP hosted endpoint (<code>page2ai.igorsaevets.com</code>; until the move is complete also <code>page2ai-mcp-remote.vercel.app</code>). Effective: 2026-08-30; updated 2026-12-05 (the Web Bot Auth signature on requests to websites; 2026-12-02: log lines about pages the server could not read).</em></p>
+  <p><em>Service: Page2AI MCP hosted endpoint (<code>page2ai.igorsaevets.com</code>; until the move is complete also <code>page2ai-mcp-remote.vercel.app</code>). Effective: 2026-08-30; updated 2026-12-06 (log lines also name a site's bot check or sign-in page; 2026-12-05: the Web Bot Auth signature on requests to websites; 2026-12-02: log lines about pages the server could not read).</em></p>
 
   <h2>Who operates this</h2>
   <p>
@@ -94,13 +94,15 @@
     is derived with a key held only in memory and changes on every restart; it
     logs no IP address. For a page it could not read, the application writes one
     more line: the time, the hostname of the page (never the full URL), the
-    reason (an HTTP status, an error code, or the rule in the site's own
-    robots.txt that refused it, with its line number; a rule such as
+    reason (an HTTP status, an error code, the kind of bot check or sign-in
+    page the site answered with instead of the page, or the rule in the site's
+    own robots.txt that refused it, with its line number; a rule such as
     <code>Disallow: /search</code> can show how the path began), the hostnames
     of any redirects, and the response headers that name a refusal
     (<code>server</code>, <code>content-type</code>, <code>retry-after</code>,
     <code>cf-mitigated</code>, <code>x-amzn-waf-action</code>,
-    <code>www-authenticate</code>). These lines carry no client tag and no client
+    <code>x-datadome</code>, <code>www-authenticate</code>). These lines carry
+    no client tag and no client
     IP address. Server logs are rotated by size (at most about 100&nbsp;MB
     per service) and overwritten as new requests arrive. The operator copies only
     the lines about pages not read to his own computer, to find and fix the pages
