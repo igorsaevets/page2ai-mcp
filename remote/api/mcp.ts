@@ -6,27 +6,16 @@
 import { createMcpHandler } from 'mcp-handler';
 // The hosted definition is the contract the ChatGPT plugin was reviewed with (a URL only,
 // no Agent Bridge); the local server's own definition also takes `html` and names the bridge.
+// Since @page2ai/mcp 0.11.0 the published copy carries the two changes the Claude directory's connector review
+// asked for (`annotations.title`; no sentence naming another tool), which this file patched in from T293 to T359;
+// tests/hosted-definition.test.mts pins the listed description to the src copy's sha (777959437edc).
 import {
-  pageToMarkdownHostedDefinition as publishedHostedDefinition,
+  pageToMarkdownHostedDefinition,
   pageToMarkdownHostedInputSchema,
   handlePageToMarkdown,
 } from '@page2ai/mcp/dist/tools/page-to-markdown.js';
 
-// The definition this endpoint lists. The published package (0.10.1) still carries two things the
-// Claude directory's connector review flags, fixed in the repo's src for the next release: no
-// `annotations.title` (the checklist wants it even beside a top-level `title`), and a sentence that
-// names another tool («read those through a browser tool instead»; the compliance step confirms that
-// descriptions hold no instructions about other tools). Both edits are no-ops on a package that has
-// them. tests/hosted-definition.test.mts pins the result to the src copy's sha (777959437edc).
-export const OTHER_TOOL_SENTENCE = '; read those through a browser tool instead.';
-export const patchHostedDefinition = <
-  T extends { title: string; description: string; annotations: Record<string, unknown> },
->(d: T): T => ({
-  ...d,
-  description: d.description.replace(OTHER_TOOL_SENTENCE, '.'),
-  annotations: { title: d.title, ...d.annotations },
-});
-export const pageToMarkdownHostedDefinition = patchHostedDefinition(publishedHostedDefinition);
+export { pageToMarkdownHostedDefinition };
 
 // A public endpoint that fetches arbitrary URLs is an open fetch-proxy by
 // definition, so it rate-limits itself even before any platform WAF rules.
@@ -76,8 +65,9 @@ const TIMEOUT_OVERRIDE = Number(process.env.PAGE2AI_MAX_TIMEOUT_MS);
 const HOSTED_MAX_TIMEOUT_MS = Number.isInteger(TIMEOUT_OVERRIDE) && TIMEOUT_OVERRIDE >= 1000 ? TIMEOUT_OVERRIDE : 20_000;
 const CLAMP_REASON = HOSTED_MAX_TIMEOUT_MS === TIMEOUT_OVERRIDE ? '' : ' because its platform stops every request at 30 s';
 
+// The refusal states what this endpoint does, and names no other tool or server (BL-70, Google's Connected Apps policy).
 const HTML_REFUSAL =
-  'Invalid input: html: this hosted endpoint takes `url` only. The local server (npx -y page2ai-mcp) converts HTML you pass.';
+  'Invalid input: html: this hosted endpoint takes `url` only and does not convert HTML sent with the call.';
 
 // The contract has no `html`, and the SDK parses tool arguments with it before any handler
 // runs, stripping unknown keys: an `html` never reaches handleHosted, and 0.1.2 answered such
@@ -143,7 +133,7 @@ export async function handleHosted(args: unknown, handle: typeof handlePageToMar
   if (result.isError && first?.type === 'text' && first.text.startsWith('Fetch timed out after')) {
     const note =
       ` This hosted endpoint caps timeout_ms at ${HOSTED_MAX_TIMEOUT_MS} (${requested} was requested)` +
-      `${CLAMP_REASON}; the local server (npx -y page2ai-mcp) accepts up to 60000.`;
+      `${CLAMP_REASON}.`;
     return oneTextBlock({ ...result, content: [{ ...first, text: first.text + note }, ...result.content.slice(1)] });
   }
   return oneTextBlock(result);
@@ -290,9 +280,10 @@ export function limitAnswer(body: string | undefined, refusal: LimitRefusal): { 
   return { status: requests[0].method === 'tools/call' ? 200 : refusal.status, body: JSON.stringify(answers[0]) };
 }
 
+// Facts only (BL-70): what refused the call and when calls are accepted again; no order, no other tool named.
 const RATE_LIMITED_TOOL_TEXT =
   "Page2AI's hosted endpoint refused this call: it received too many requests in the last minute. " +
-  'Retry in about a minute, or run the local server (npx -y page2ai-mcp), which has no such limit.';
+  'It accepts calls again in about a minute.';
 
 async function withLimit(req: Request): Promise<Response> {
   // Refused before it counts against the limit, as before handleMcp was split out.
@@ -309,7 +300,7 @@ async function withLimit(req: Request): Promise<Response> {
     const answer = limitAnswer(body, {
       status: 429,
       code: -32000,
-      message: 'Rate limited: try again in a minute.',
+      message: 'Rate limited: calls are accepted again in about a minute.',
       toolText: RATE_LIMITED_TOOL_TEXT,
     });
     return new Response(answer.body, {

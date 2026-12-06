@@ -47,7 +47,7 @@ test('a query through the hosted handler is one text block: the note first, then
   assert.equal(r.isError, undefined);
   const t = onlyText(r);
   assert.match(t, NOTE_QUERY);
-  assert.match(t, /For the full page, call again without `query`\.\n\n/);
+  assert.match(t, /Without `query`, the whole page comes back\.\n\n/);
   assert.ok(t.indexOf('Showing') < t.indexOf('MARK-ALPHA-19c2'), 'the note comes before the body');
   assert.match(t, /MARK-ALPHA-19c2[\s\S]*MARK-GAMMA-a81e/);
   assert.doesNotMatch(t, /MARK-BETA-55d0/);

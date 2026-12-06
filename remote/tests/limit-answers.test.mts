@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { limitAnswer, POST } from '../api/mcp.ts';
 
-const refusal = { status: 429, code: -32000, message: 'Rate limited: try again in 9 seconds.', toolText: 'TOOL TEXT' };
+const refusal = { status: 429, code: -32000, message: 'Rate limited: calls are accepted again in 9 seconds.', toolText: 'TOOL TEXT' };
 const toolResult = (id: unknown) => ({ jsonrpc: '2.0', id, result: { isError: true, content: [{ type: 'text', text: 'TOOL TEXT' }] } });
 const rpcError = (id: unknown) => ({ jsonrpc: '2.0', id, error: { code: -32000, message: refusal.message } });
 const toolCall = (id: unknown): string => JSON.stringify({
@@ -80,6 +80,6 @@ test('Vercel (withLimit): past 30 requests a minute from one address, each answe
   const list = await POST(req(32, 'tools/list'));
   assert.equal(list.status, 429);
   assert.deepEqual(await list.json(), {
-    jsonrpc: '2.0', id: 32, error: { code: -32000, message: 'Rate limited: try again in a minute.' },
+    jsonrpc: '2.0', id: 32, error: { code: -32000, message: 'Rate limited: calls are accepted again in about a minute.' },
   });
 });
