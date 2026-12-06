@@ -447,11 +447,22 @@ jobs:
             fi
             sleep $((5 + RANDOM % 6))
           done
-          if ! npm audit signatures --json --include-attestations >"$RUNNER_TEMP/audit.json"; then
-            jq -c '{invalid, missing}' "$RUNNER_TEMP/audit.json" || cat "$RUNNER_TEMP/audit.json"
-            echo "::error::npm audit signatures failed for the install of page2ai-mcp@$VERSION"
-            exit 1
-          fi
+          # The attestation of a version published seconds ago can still answer 404
+          # (/-/npm/v1/attestations/<pkg>@<ver>): v0.8.0's run went red here on a good
+          # release (E-809). Retried as page2ai-core's publish.yml does (core PR #77).
+          TRIES=12
+          if [ "$PROBE" = true ]; then TRIES=3; fi
+          for i in $(seq 1 "$TRIES"); do
+            if npm audit signatures --json --include-attestations >"$RUNNER_TEMP/audit.json" 2>"$RUNNER_TEMP/audit.err"; then break; fi
+            if [ "$i" -eq "$TRIES" ]; then
+              jq -c '{invalid, missing}' "$RUNNER_TEMP/audit.json" || cat "$RUNNER_TEMP/audit.json"
+              cat "$RUNNER_TEMP/audit.err"
+              echo "::error::npm audit signatures failed for the install of page2ai-mcp@$VERSION, $TRIES tries"
+              exit 1
+            fi
+            echo "npm audit signatures failed on try $i of $TRIES, retrying"
+            sleep $((10 + RANDOM % 6))
+          done
           FAIL=0
           for NAME in @page2ai/mcp page2ai-mcp page2ai; do
             if jq -e --arg n "$NAME" --arg v "$VERSION" 'any((.verified // [])[]; .name == $n and .version == $v)' "$RUNNER_TEMP/audit.json" >/dev/null; then

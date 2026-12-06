@@ -1,15 +1,23 @@
-// What an agent can do next when this server cannot read a page (BL-59 c; Anthropic Software
+// What happened when this server could not read a page, and why (BL-59 c; Anthropic Software
 // Directory Policy 5.A: "helpful feedback rather than generic error messages"). Measured T200:
 // npm, Stack Overflow, Medium and OpenAI answered HTTP 403 to the server on both the local and
 // the hosted path, and the agent got only the status line, with nothing to tell it that the
-// same request would be refused again or what else it could do. The status line stays the
-// first line, as before (the hosted endpoint matches its start); the next step follows it.
+// same request would be refused again. The status line stays the first line, as before (the
+// hosted endpoint matches its start); the explanation follows it.
+// 0.11.0 (BL-70, BL-74): every such text states facts - what happened, why, and on the local
+// server what else this server can do - and gives no orders and names no other tool. Google's
+// Connected Apps policy rules out results that «reference other tools or create new rules for
+// when or how other tools should be used» or «return system instructions through app responses»;
+// until 0.10.1 these ended «Read the page through a browser tool instead.» on the hosted endpoint.
 
 import { FetchProtectionError, SsrfBlockedError } from '@page2ai/core';
 
 export interface StepContext {
-  /** How the agent can get the page through a browser on this server: a whole sentence. */
-  browserStep: string;
+  /**
+   * What else this server can do for a page it could not read, as whole sentences after a leading space
+   * (the local server: `html`, Agent Bridge); empty on the hosted endpoint, which can do nothing more.
+   */
+  serverFact: string;
   timeoutMs: number;
   /** The local server takes a longer timeout_ms; the hosted endpoint clamps it. */
   local: boolean;
@@ -24,7 +32,7 @@ const statusOf = (message: string): number | null => {
 export const nextStepForError = (e: unknown, ctx: StepContext): string | null => {
   if (e instanceof Error && e.name === 'AbortError') {
     return ctx.local
-      ? `The page did not finish loading in ${ctx.timeoutMs} ms: try again with a larger timeout_ms (up to 60000), or later.`
+      ? `The page did not finish loading in ${ctx.timeoutMs} ms; timeout_ms accepts up to 60000, and trying again later may work.`
       : 'The page did not finish loading in time; trying again later may work.';
   }
   if (!(e instanceof FetchProtectionError) && !(e instanceof SsrfBlockedError)) return null;
@@ -32,7 +40,7 @@ export const nextStepForError = (e: unknown, ctx: StepContext): string | null =>
   // core reports a name that does not resolve through its address guard, which reads like a
   // refusal; the agent is told it is a typo or a dead host, not a policy.
   if (/DNS resolution failed/.test(msg)) {
-    return 'The host name does not resolve, so there is no page to fetch: check the URL for a typo. The address guard is not refusing it.';
+    return 'The host name does not resolve, so there is no page to fetch: the address may hold a typo, or the host no longer exists. The address guard is not refusing it.';
   }
   if (e instanceof SsrfBlockedError || /blocked by SSRF guard/.test(msg)) {
     return 'This tool never opens private, loopback or cloud metadata addresses, so it cannot read this one.';
@@ -40,15 +48,20 @@ export const nextStepForError = (e: unknown, ctx: StepContext): string | null =>
   const status = statusOf(msg);
   if (status !== null && status >= 400) {
     if (status === 404 || status === 410) {
-      return `There is no page at this address (HTTP ${status}): check the URL; the same request will fail again.`;
+      return `There is no page at this address (HTTP ${status}); the same request will fail again.`;
     }
-    if (status === 401) return `The page needs a sign-in (HTTP 401). ${ctx.browserStep}`;
-    if (status === 429) return `The site is limiting requests (HTTP 429): wait before trying again. ${ctx.browserStep}`;
+    if (status === 401) {
+      return `The page needs a sign-in (HTTP 401), and this server sends no cookies or credentials, so the same request ` +
+        `will be refused again.${ctx.serverFact}`;
+    }
+    if (status === 429) {
+      return `The site is limiting requests (HTTP 429); a request made right away is likely to be refused again.${ctx.serverFact}`;
+    }
     if (status >= 500) {
-      return `The site failed to answer (HTTP ${status}); trying again later may work.${status === 503 ? ` ${ctx.browserStep}` : ''}`;
+      return `The site failed to answer (HTTP ${status}); trying again later may work.${status === 503 ? ctx.serverFact : ''}`;
     }
     return `The site refused the request (HTTP ${status}). Many sites refuse requests that do not come from a browser, ` +
-      `so the same request will be refused again. ${ctx.browserStep}`;
+      `so the same request will be refused again.${ctx.serverFact}`;
   }
   const type = /content-type "([^";]+)/.exec(msg);
   if (type) return `This address serves ${type[1]!.trim()}, not a web page: page_to_markdown reads HTML pages and text files only.`;

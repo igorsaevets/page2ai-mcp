@@ -1,6 +1,6 @@
 {
   "name": "page2ai",
-  "version": "0.10.1",
+  "version": "0.11.0",
   "description": "Convert any web page to clean Markdown — from the terminal. SSRF-guarded, no external APIs, no telemetry.",
   "type": "module",
   "bin": {
@@ -16,7 +16,7 @@
     "node": ">=20.18.1"
   },
   "dependencies": {
-    "@page2ai/core": "^0.4.0"
+    "@page2ai/core": "^0.4.35"
   },
   "publishConfig": {
     "access": "public"

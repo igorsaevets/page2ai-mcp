@@ -68,7 +68,7 @@ describe('querySections', () => {
     expect(result).not.toBeNull();
     expect(result!.note).toContain('sections matching');
     expect(result!.note).toContain('webhooks');
-    expect(result!.note).toContain('For the full page');
+    expect(result!.note).toContain('Without `query`, the whole page comes back.');
   });
 
   it('handles preamble text before any heading', () => {
