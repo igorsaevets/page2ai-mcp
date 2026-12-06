@@ -5,7 +5,26 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    # A version is proposed only once it is a week old (majors two weeks): a release
+    # pulled or found malicious in its first days never reaches a PR. Security updates
+    # do not wait. Same policy as page2ai-core (T283).
+    cooldown:
+      default-days: 7
+      semver-major-days: 14
+    # Every minor and patch update in one PR per run, instead of one PR per package:
+    # each merge into main is also a new version of the Claude directory plugin and a
+    # new Vercel deployment, so four PRs a week meant four of each (#96-#99, 2026-12-05).
+    # Majors still come one by one: each needs its own check.
+    groups:
+      npm-minor-patch:
+        applies-to: version-updates
+        update-types: [minor, patch]
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions:
+        patterns: ["*"]
