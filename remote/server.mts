@@ -116,23 +116,25 @@ const rpcError = (code: number, message: string): string => JSON.stringify({ jso
 
 // The largest body whose request ids a refusal reads (a tools/call of this tool is under 10 KB).
 const REFUSAL_PARSE_MAX = 64 * 1024;
-const LOCAL_SERVER = 'or run the local server (npx -y page2ai-mcp), which has no such limit.';
+// The refusals state facts: what refused the call and when calls are accepted again; no order to the model and no
+// other tool or server named (BL-70, Google's Connected Apps policy; until T359 they ended «Retry in …, or run the
+// local server (npx -y page2ai-mcp), which has no such limit.»).
 const BUSY: LimitRefusal = {
   status: 503,
   code: -32000,
-  message: 'Page2AI is busy: try again in a few seconds.',
+  message: 'Page2AI is busy: calls are accepted again within a few seconds.',
   toolText: 'Page2AI is busy: the hosted endpoint is converting as many pages as it allows at once. ' +
-    'Retry in a few seconds, ' + LOCAL_SERVER,
+    'It accepts calls again within a few seconds.',
 };
 const rateLimited = (why: RateRefusal, seconds: number): LimitRefusal => ({
   status: 429,
   code: -32000,
-  message: `Rate limited: try again in ${seconds} seconds.`,
+  message: `Rate limited: calls are accepted again in ${seconds} seconds.`,
   toolText: why.scope === 'global'
     ? `Page2AI's hosted endpoint refused this call: it has reached its limit of ${why.limit} requests a minute ` +
-      `for all callers. Retry in about ${seconds} seconds, ${LOCAL_SERVER}`
+      `for all callers. It accepts calls again in about ${seconds} seconds.`
     : `Page2AI's hosted endpoint refused this call: the network address it came from has sent ${why.limit} ` +
-      `requests in the last minute, the most it allows. Retry in about ${seconds} seconds, ${LOCAL_SERVER}`,
+      `requests in the last minute, the most it allows. It accepts calls from that address again in about ${seconds} seconds.`,
 });
 
 // Google's MCP calls carry this User-Agent (developers.google.com/connected-apps/mcp/mcp-flow). Logged only,

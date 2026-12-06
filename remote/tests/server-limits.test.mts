@@ -58,12 +58,12 @@ test('server.mts: requests past the per-address limit get answers that carry the
   assert.equal(toolBody.id, 7);
   assert.equal(toolBody.result?.isError, true);
   assert.match(toolBody.result?.content?.[0]?.text ?? '',
-    /refused this call: the network address it came from has sent 2 requests in the last minute.*Retry in about \d+ seconds/);
+    /refused this call: the network address it came from has sent 2 requests in the last minute, the most it allows\. It accepts calls from that address again in about \d+ seconds\./);
 
   const list = await post({ jsonrpc: '2.0', id: 'eight', method: 'tools/list', params: {} });
   assert.equal(list.status, 429);
   assert.deepEqual(await list.json(), {
-    jsonrpc: '2.0', id: 'eight', error: { code: -32000, message: `Rate limited: try again in ${list.headers.get('retry-after')} seconds.` },
+    jsonrpc: '2.0', id: 'eight', error: { code: -32000, message: `Rate limited: calls are accepted again in ${list.headers.get('retry-after')} seconds.` },
   });
 
   const note = await post({ jsonrpc: '2.0', method: 'notifications/initialized' });
