@@ -293,7 +293,7 @@ export const querySections = (
   const note =
     `Showing ${picked.length} of ${allSections.length} sections matching "${query}" ` +
     `(${usedChars.toLocaleString('en')} characters). ` +
-    'For the full page, call again without `query`.';
+    'Without `query`, the whole page comes back.';
 
   return { sections: picked, totalSections: allSections.length, note };
 };

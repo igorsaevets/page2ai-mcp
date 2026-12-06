@@ -49,7 +49,7 @@ const INSTRUCTIONS =
   'Page2AI reads web pages as clean Markdown. Use page_to_markdown when a task needs the text of a web ' +
   'page (documentation, an article, a README, a reference page), or Markdown from HTML you already have, ' +
   'e.g. from a browser tool. A long page comes back in parts with a list of its sections to jump to; when ' +
-  'a site refuses the server, the result says what to try next.';
+  'a site refuses the server, the result says why.';
 
 // Log to stderr — stdio transport uses stdout for JSON-RPC frames, so anything
 // written to stderr is safe (Claude Desktop logs it to the debug console).

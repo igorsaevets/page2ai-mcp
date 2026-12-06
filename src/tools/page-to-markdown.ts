@@ -98,7 +98,7 @@ export const pageToMarkdownDefinition = {
     'README.md, an llms.txt) comes back as written. ' +
     'A long page comes back in parts (`max_length`, `start_index`), the first part listing the page\'s ' +
     'sections; pass `query` to get only the sections relevant to a question (BM25 ranking, no API call). ' +
-    'A page the server cannot read comes back with the next step to take. ' +
+    'A page the server cannot read comes back with a note saying why, and what else this server can do. ' +
     'Discovers tab groups statically and emits each panel as a `### Tab: {label}` section ' +
     'instead of concatenating (prevents Python+TypeScript examples merging into one broken block). ' +
     'Zero external API calls: pages are parsed locally (linkedom) or in the user\'s browser.',
@@ -298,8 +298,8 @@ export const handlePageToMarkdown = async (
       const markdown = input.include_frontmatter ? markSuppliedHtml(result.markdown) : result.markdown;
       // HTML with no text in it is most often a page's source before its scripts ran.
       const notes = markdown.includes(NO_BODY_MARKER)
-        ? ['No readable text came out of this HTML: it may be the page\'s source before its scripts filled it in. ' +
-            'Pass the HTML of the rendered page instead (its DOM, e.g. document.documentElement.outerHTML).']
+        ? ['No readable text came out of this HTML: it may be the page\'s source before its scripts filled it in; ' +
+            'the text is in the rendered page\'s HTML (its DOM, as document.documentElement.outerHTML gives it).']
         : [];
       return partOf(markdown, notes, parts);
     } catch (e: unknown) {
@@ -339,7 +339,7 @@ export const handlePageToMarkdown = async (
       const notes = pageOf(result.url) !== pageOf(url)
         ? [`Opened in the browser, the page redirected to ${result.url}; the Markdown is of that page.` +
             (looksLikeSignin(result.url, result.title)
-              ? ' It looks like a sign-in page: ask the user to sign in to the site in their browser, then try again.'
+              ? ' It looks like a sign-in page, so that browser is probably not signed in to the site.'
               : '')]
         : [];
       if (parts.start > 0) notes.push(REFETCHED);
@@ -367,24 +367,36 @@ export const handlePageToMarkdown = async (
     // core's baseUrl is the address the fetch ended on (or a <base href> the page names).
     // A redirect is always reported: the agent needs to know which page it got, whether or
     // not the landing is a sign-in page (the bridge path has done this since 0.5.3).
-    if (result.baseUrl && pageOf(result.baseUrl) !== pageOf(url)) {
-      if (looksLikeSignin(result.baseUrl, result.title)) {
-        notes.push(`The request was redirected to ${result.baseUrl}, which looks like a sign-in page: ` +
-          `the page needs the user's session. ${browserStep(serve)}`);
+    // core 0.4.35 marks a sign-in wall itself (`signIn`, P2A-115): a redirect to a sign-in address, a
+    // password form with little else served at the address asked for, or a sign-in title over no text.
+    // Its sentence is passed on as is and replaces this server's own guess about the same page; core
+    // logs the page as not read (reason `sign-in-wall`), so the note and the log agree.
+    const signIn = result.signIn;
+    const landed = result.baseUrl ?? '';
+    const redirected = landed !== '' && pageOf(landed) !== pageOf(url);
+    if (signIn) {
+      if (redirected && signIn.via !== 'redirect') {
+        notes.push(`The page redirected to ${landed}; the Markdown is of that page.`);
+      }
+      notes.push(`${signIn.note} ${NO_SESSION}${serverFact(serve)}`);
+    } else if (redirected) {
+      if (looksLikeSignin(landed, result.title)) {
+        notes.push(`The request was redirected to ${landed}, which looks like a sign-in page: ` +
+          `the page needs the user's session. ${NO_SESSION}${serverFact(serve)}`);
       } else {
-        notes.push(`The page redirected to ${result.baseUrl}; the Markdown is of that page.`);
+        notes.push(`The page redirected to ${landed}; the Markdown is of that page.`);
       }
     }
-    if (result.markdown.includes(NO_BODY_MARKER)) {
+    if (!signIn && result.markdown.includes(NO_BODY_MARKER)) {
       notes.push('No readable text came out of this page: it is probably built by scripts in the browser, ' +
-        `or it needs a sign-in. ${browserStep(serve)}`);
+        `or it needs a sign-in; this server runs no page scripts and sends no cookies.${serverFact(serve)}`);
     }
     if (bridgeNote) notes.push(bridgeNote);
     if (parts.start > 0) notes.push(REFETCHED);
     return partOf(result.markdown, notes, parts);
   } catch (e: unknown) {
     const step = nextStepForError(e, {
-      browserStep: browserStep(serve),
+      serverFact: serverFact(serve),
       timeoutMs: input.timeout_ms,
       local: serve.local === true,
     });
@@ -407,18 +419,22 @@ export const handlePageToMarkdown = async (
 const fetchError = (message: string, step: string | null, bridgeNote: string | null): PageToMarkdownResult =>
   errorResult([message, step, bridgeNote].filter((line) => line).join('\n'));
 
-// How the agent can still get the page through a browser, on this server.
-const browserStep = (serve: ServeOptions): string => {
-  if (!serve.local) return 'Read the page through a browser tool instead.';
-  const html = 'If you can open the page in a browser tool, pass its HTML as `html` together with this `url`';
+// Why a page that needs the user's session comes back without it: a fact about this server, on both endpoints.
+const NO_SESSION = 'This server sends no cookies or credentials.';
+
+// What else this server can do for a page it could not read, as facts after a leading space (BL-70: no orders,
+// no other tool named). The hosted endpoint has no `html` and no bridge, so it adds nothing.
+const serverFact = (serve: ServeOptions): string => {
+  if (!serve.local) return '';
+  const html = ' This server also converts a page\'s HTML passed as `html` together with its `url`';
   if (!bridgeRef) {
     return `${html}.${bridgeUnavailable ? ` Agent Bridge is not available to this server: ${bridgeUnavailable}.` : ''}`;
   }
   // A connected extension has already declined this page; the note after this one says why.
   if (bridgeRef.isConnected()) return `${html}.`;
-  const key = bridgeRef.hasKey() ? '' : ', with the key its popup shows set as PAGE2AI_BRIDGE_KEY for this server';
-  return `${html}, or ask the user to turn on Agent Bridge in the Page2AI browser extension (1.6.0 or later)${key}, ` +
-    'so pages open in their own browser.';
+  const key = bridgeRef.hasKey() ? '' : ', and with the key its popup shows set as PAGE2AI_BRIDGE_KEY for this server';
+  return `${html}; with Agent Bridge on in the Page2AI browser extension (1.6.0 or later)${key}, it opens pages ` +
+    'in the user\'s own browser.';
 };
 
 const REFETCHED =

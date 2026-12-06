@@ -5,6 +5,44 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html); while the
 major version is `0`, a minor bump may carry breaking changes.
 
+## 0.11.0 - 2026-12-06
+
+### Added
+
+- **A sign-in form served in place of the page is named (P2A-115).** `@page2ai/core` 0.4.35 marks a sign-in wall
+  on a page it fetches (`result.signIn`: a redirect to a sign-in address, a password form with little else at the
+  address asked for, or a sign-in title over no text); 0.10.1 never read it, so such a form came back as the page
+  with nothing to say so. Core's sentence now follows the page, for example «The site answered with a sign-in form
+  (a password field and <n> characters of text in all), not with the page's content. This server sends no cookies
+  or credentials.» A URL that itself names a sign-in page (`/login`) gets no note, as in core.
+
+### Changed
+
+- **What a result says about a page that was not read states facts only (BL-70, BL-74).** What happened, why, and
+  on the local server what else this server can do (`html`, Agent Bridge); no instruction to the model and no other
+  tool named. Until 0.10.1 the hosted endpoint's texts ended «Read the page through a browser tool instead.», and
+  others read «wait before trying again», «check the URL», «ask the user to sign in …, then try again» and, after a
+  `query`, «For the full page, call again without `query`.» Google's Connected Apps policy rules out results that
+  «reference other tools or create new rules for when or how other tools should be used» or «return system
+  instructions through app responses». The paging notes of the local server still name the next `start_index`.
+- **`@page2ai/core` ^0.4.35** (was ^0.4.0) in this package and in the `page2ai` CLI: robots.txt on the server path
+  (0.4.31), the `page2ai-core` User-Agent link (0.4.32), named bot walls and sign-in walls (0.4.35), for every
+  install, including one whose npx cache still held an older core.
+- **The hosted tool definition** carries `annotations.title` and no sentence naming another tool (the Claude
+  directory's connector review, 2026-11-22); the hosted endpoint applied the same change to 0.10.1 by itself.
+- The publish workflow retries `npm audit signatures` 12 times, as page2ai-core's does: v0.8.0's run went red on a
+  good release when the attestation of a version published seconds earlier still answered 404.
+
+## 0.10.1 - 2026-11-03
+
+Written in 0.11.0 from the commit history (no entry was made at release time): the wrapper `page2ai-mcp` depends
+on `@page2ai/mcp` ^0.10.1; the hosted endpoint takes `query`.
+
+## 0.10.0 - 2026-11-02
+
+Written in 0.11.0 from the commit history (no entry was made at release time): output safety from `@page2ai/core`
+0.4.2, and the `page2ai` command-line tool (`npx page2ai <url>`), published from this repository.
+
 ## 0.9.0 - 2026-11-03
 
 ### Added

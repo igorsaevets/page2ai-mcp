@@ -8,7 +8,7 @@ vi.mock('@page2ai/core', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@page2ai/core')>()),
   fetchAndConvert: ownFetch,
 }));
-import { FetchProtectionError, SsrfBlockedError } from '@page2ai/core';
+import { FetchProtectionError, SsrfBlockedError, detectSignInWall, htmlToMarkdown } from '@page2ai/core';
 import { DEFAULT_MAX_LENGTH, cutAt, forgetKeptPages, sectionList, sectionsOf, tableHeaderAt } from '../src/tools/paging.js';
 import { LOCAL_SERVE, handlePageToMarkdown, setBridge } from '../src/tools/page-to-markdown.js';
 
@@ -306,20 +306,32 @@ describe('page_to_markdown says what to do next', () => {
     expect(r.isError).toBe(true);
     expect(line).toMatch(/^Fetch failed: fetch-protected: HTTP 403 Forbidden/);
     expect(step).toContain('the same request will be refused again');
-    expect(step).toContain('pass its HTML as `html` together with this `url`');
+    expect(step).toContain('This server also converts a page\'s HTML passed as `html` together with its `url`.');
   });
 
-  it('names a browser tool only, on the hosted endpoint', async () => {
-    failWith(new FetchProtectionError('HTTP 403 Forbidden, content-type=text/html', url));
+  // BL-70 / BL-74 (0.11.0): what the hosted endpoint says about a page it did not read states facts only. Google's
+  // Connected Apps policy rules out results that «reference other tools» or «return system instructions»; until
+  // 0.10.1 these ended «Read the page through a browser tool instead.».
+  const ORDER_OR_OTHER_TOOL = /browser tool|instead\b|ask the user|try again|wait before|check the URL|call again|\b(use|open|pass) /i;
+  it.each([
+    'HTTP 401 Unauthorized, content-type=text/html',
+    'HTTP 403 Forbidden, content-type=text/html',
+    'HTTP 404 Not Found, content-type=text/html',
+    'HTTP 429 Too Many Requests, content-type=text/html',
+    'HTTP 503 Service Unavailable, content-type=text/html',
+    'blocked by SSRF guard: SSRF guard blocked https://x.invalid/: DNS resolution failed for "x.invalid"',
+  ])('states facts only on the hosted endpoint: %s', async (reason) => {
+    failWith(new FetchProtectionError(reason, url));
     const text = texts(await handlePageToMarkdown({ url }))[0]!;
-    expect(text).toContain('Read the page through a browser tool instead.');
+    expect(text.split('\n')).toHaveLength(2);
+    expect(text).not.toMatch(ORDER_OR_OTHER_TOOL);
     expect(text).not.toMatch(/`html`|Bridge|timeout_ms/);
   });
 
   it('tells the agent which bridge step applies', async () => {
     failWith(new FetchProtectionError('HTTP 403 Forbidden, content-type=text/html', url));
     setBridge({ isConnected: () => false, hasKey: () => false, refusalNote: () => null } as unknown as BridgeServer);
-    expect(texts(await handlePageToMarkdown({ url }, LOCAL_SERVE))[0]).toContain('turn on Agent Bridge in the Page2AI browser extension (1.6.0 or later), with the key its popup shows set as PAGE2AI_BRIDGE_KEY');
+    expect(texts(await handlePageToMarkdown({ url }, LOCAL_SERVE))[0]).toContain('with Agent Bridge on in the Page2AI browser extension (1.6.0 or later), and with the key its popup shows set as PAGE2AI_BRIDGE_KEY');
     setBridge({ isConnected: () => false, hasKey: () => true, refusalNote: () => null } as unknown as BridgeServer);
     expect(texts(await handlePageToMarkdown({ url }, LOCAL_SERVE))[0]).not.toContain('PAGE2AI_BRIDGE_KEY');
     setBridge(null, 'port 3025 is held by another program, most likely another Page2AI server');
@@ -329,7 +341,7 @@ describe('page_to_markdown says what to do next', () => {
   it.each([
     ['HTTP 404 Not Found, content-type=text/html', 'There is no page at this address (HTTP 404)'],
     ['HTTP 401 Unauthorized, content-type=text/html', 'The page needs a sign-in (HTTP 401)'],
-    ['HTTP 429 Too Many Requests, content-type=text/html', 'wait before trying again'],
+    ['HTTP 429 Too Many Requests, content-type=text/html', 'a request made right away is likely to be refused again'],
     ['HTTP 502 Bad Gateway, content-type=text/html', 'trying again later may work.'],
     ['content-type "application/pdf; qs=0.001" not in accepted set', 'serves application/pdf, not a web page'],
     ['response body exceeds 10485760 bytes cap', 'larger than the 10 MB'],
@@ -355,7 +367,7 @@ describe('page_to_markdown says what to do next', () => {
     failWith(Object.assign(new Error('This operation was aborted'), { name: 'AbortError' }));
     const text = texts(await handlePageToMarkdown({ url, timeout_ms: 2000 }, LOCAL_SERVE))[0]!;
     expect(text).toMatch(/^Fetch timed out after 2000ms: /);
-    expect(text).toContain('try again with a larger timeout_ms (up to 60000)');
+    expect(text).toContain('timeout_ms accepts up to 60000');
   });
 
   it('says so when a page has no readable text, without calling it an error', async () => {
@@ -381,6 +393,92 @@ describe('page_to_markdown says what to do next', () => {
     expect(moved[1]).not.toContain('sign-in');
     landed('https://site.example.invalid/page/', 'Sign in');
     expect(texts(await handlePageToMarkdown({ url }, LOCAL_SERVE))).toHaveLength(1);
+  });
+});
+
+// P2A-115: core 0.4.35 marks a sign-in wall on a page it fetched (`result.signIn`); 0.10.1 never read it, so a
+// sign-in form served at the address asked for came back as the page with no note. The walls below go through
+// core's own converter and detector on synthetic pages, so the note is core's sentence, passed on as is.
+describe('page_to_markdown passes on core\'s sign-in wall note (P2A-115)', () => {
+  const asked = 'https://app.example.invalid/account/dashboard';
+  const FORM = '<!doctype html><html><head><title>Example</title></head><body><main><h1>Welcome back</h1>' +
+    '<form action="/session" method="post"><label>Email <input type="email" name="email"></label>' +
+    '<label>Password <input type="password" name="password"></label><button>Log in</button></form>' +
+    '<p><a href="/reset">Forgot your password?</a></p></main></body></html>';
+  const ARTICLE = `<!doctype html><html><head><title>Docs</title></head><body><main><h1>Docs</h1>${'<p>Plenty of text here. </p>'.repeat(200)}` +
+    '<form><input type="password" name="p"></form></main></body></html>';
+  // What fetchAndConvert returns for `html` that the server got from `finalUrl` (core's own steps, no network).
+  const fetched = (html: string, finalUrl: string) => {
+    const result = htmlToMarkdown(html, { baseUrl: finalUrl });
+    const signIn = detectSignInWall(asked, finalUrl, html, result);
+    return { ...result, baseUrl: finalUrl, ...(signIn ? { signIn } : {}) };
+  };
+  beforeEach(() => ownFetch.mockReset());
+  afterEach(() => setBridge(null));
+
+  it('notes a sign-in form served in place, on the hosted endpoint, as facts only', async () => {
+    const page = fetched(FORM, asked);
+    expect(page.signIn?.via).toBe('password-form');
+    ownFetch.mockImplementation(async () => page);
+    const r = await handlePageToMarkdown({ url: asked });
+    expect(r.isError).toBeFalsy();
+    const [body, note, ...rest] = texts(r);
+    expect(body).toContain('Welcome back');
+    expect(rest).toEqual([]);
+    expect(note).toBe(`${page.signIn!.note} This server sends no cookies or credentials.`);
+    expect(note).toMatch(/^The site answered with a sign-in form \(a password field and \d+ characters of text in all\)/);
+    expect(note).not.toMatch(/browser tool|instead\b|ask the user|try again|`html`|Bridge/i);
+  });
+
+  it('adds what else the local server can do', async () => {
+    ownFetch.mockImplementation(async () => fetched(FORM, asked));
+    const note = texts(await handlePageToMarkdown({ url: asked }, LOCAL_SERVE))[1]!;
+    expect(note).toMatch(/^The site answered with a sign-in form .* This server sends no cookies or credentials\. This server also converts a page's HTML passed as `html` together with its `url`\.$/);
+  });
+
+  it('gives one note for a redirect to a sign-in page: core\'s', async () => {
+    const page = fetched(FORM, 'https://accounts.example.invalid/v3/signin/identifier?continue=x');
+    expect(page.signIn?.via).toBe('redirect');
+    ownFetch.mockImplementation(async () => page);
+    const notes = texts(await handlePageToMarkdown({ url: asked })).slice(1);
+    expect(notes).toEqual([`${page.signIn!.note} This server sends no cookies or credentials.`]);
+    expect(notes[0]).toContain('redirected the request to its sign-in page https://accounts.example.invalid/v3/signin/identifier;');
+  });
+
+  it('names a redirect that is not to a sign-in address, then the form it got', async () => {
+    const page = fetched(FORM, 'https://app.example.invalid/welcome');
+    expect(page.signIn?.via).toBe('password-form');
+    ownFetch.mockImplementation(async () => page);
+    const notes = texts(await handlePageToMarkdown({ url: asked })).slice(1);
+    expect(notes).toHaveLength(2);
+    expect(notes[0]).toBe('The page redirected to https://app.example.invalid/welcome; the Markdown is of that page.');
+    expect(notes[1]).toMatch(/^The site answered with a sign-in form/);
+  });
+
+  it('gives core\'s note instead of the no-text note for a sign-in title over no text', async () => {
+    const html = '<!doctype html><html><head><title>Sign in - Example</title></head><body><div id="root"></div></body></html>';
+    const page = fetched(html, asked);
+    expect(page.signIn?.via).toBe('title');
+    ownFetch.mockImplementation(async () => page);
+    const notes = texts(await handlePageToMarkdown({ url: asked })).slice(1);
+    expect(notes).toEqual([`${page.signIn!.note} This server sends no cookies or credentials.`]);
+  });
+
+  it('adds nothing to a long page that holds a password field, nor to a URL that names a sign-in page', async () => {
+    ownFetch.mockImplementation(async () => fetched(ARTICLE, asked));
+    expect(texts(await handlePageToMarkdown({ url: asked }))).toHaveLength(1);
+    const login = 'https://app.example.invalid/login';
+    ownFetch.mockImplementation(async () => ({ ...htmlToMarkdown(FORM, { baseUrl: login }), baseUrl: login }));
+    expect(detectSignInWall(login, login, FORM, htmlToMarkdown(FORM, { baseUrl: login }))).toBeUndefined();
+    expect(texts(await handlePageToMarkdown({ url: login }))).toHaveLength(1);
+  });
+
+  it('says no-text and no cookies, as facts, when core marks no wall', async () => {
+    const html = '<!doctype html><html><head><title>App</title></head><body><div id="root"></div></body></html>';
+    ownFetch.mockImplementation(async () => fetched(html, asked));
+    const notes = texts(await handlePageToMarkdown({ url: asked })).slice(1);
+    expect(notes).toEqual(['No readable text came out of this page: it is probably built by scripts in the browser, ' +
+      'or it needs a sign-in; this server runs no page scripts and sends no cookies.']);
   });
 });
 
