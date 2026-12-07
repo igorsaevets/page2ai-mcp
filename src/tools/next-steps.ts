@@ -45,6 +45,19 @@ export const nextStepForError = (e: unknown, ctx: StepContext): string | null =>
   if (e instanceof SsrfBlockedError || /blocked by SSRF guard/.test(msg)) {
     return 'This tool never opens private, loopback or cloud metadata addresses, so it cannot read this one.';
   }
+  // 0.11.1 (P2A-091): core 0.4.37 refuses two answers that are not the page and names them by code, with a
+  // message that carries no status and no content-type, so nothing below would give them a step. docs.jina.ai
+  // answers every client that is not a browser with a text labelled `X-Human-Access: not-intended` (a prompt
+  // for the reading model) while a browser gets the page; the request is the same every time, and so is the answer.
+  const code = e instanceof FetchProtectionError ? e.code : undefined;
+  if (code === 'ai-document') {
+    return 'Some sites answer requests that do not come from a browser with a text written for AI clients in place ' +
+      `of their page, so the same request will get the same text again.${ctx.serverFact}`;
+  }
+  if (code === 'markdown-copy') {
+    return 'Some sites answer requests that do not come from a browser with a Markdown copy in place of their page, ' +
+      `so the same request will get the same copy again.${ctx.serverFact}`;
+  }
   const status = statusOf(msg);
   if (status !== null && status >= 400) {
     if (status === 404 || status === 410) {
