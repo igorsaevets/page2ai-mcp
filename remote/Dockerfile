@@ -26,6 +26,7 @@ COPY package.json server.mts ./
 COPY api ./api
 COPY lib ./lib
 COPY public ./public
+COPY hosted ./hosted
 USER node
 EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=10s --start-period=20s --retries=3 \

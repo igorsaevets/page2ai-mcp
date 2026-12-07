@@ -3,6 +3,7 @@
 //   /api/mcp      GET, POST, DELETE, OPTIONS (CORS preflight)
 //   /healthz      200 without fetching anything
 //   public/       the static pages; /.well-known/openai-apps-challenge as text/plain, no-store
+//   hosted/       this host's own static files, served over public/ (Vercel serves public/ only)
 // Limits: a 1 MB request body; per-client and global rate limits, and a cap on conversions running at
 // once (lib/limits.mts); a client that goes away stops its page fetch (runWithFetchSignal). On SIGTERM it
 // stops accepting, lets running requests finish for up to 25 s, and exits. One log line per request on
@@ -64,11 +65,11 @@ const TYPES: Record<string, string> = {
   '.svg': 'image/svg+xml',
 };
 const staticFiles = new Map<string, StaticFile>();
-const loadStatic = (dir: string): void => {
+const loadStatic = (dir: string, base: string = dir): void => {
   for (const name of readdirSync(dir)) {
     const full = join(dir, name);
-    if (statSync(full).isDirectory()) { loadStatic(full); continue; }
-    const path = '/' + relative(join(ROOT, 'public'), full).split(sep).join('/');
+    if (statSync(full).isDirectory()) { loadStatic(full, base); continue; }
+    const path = '/' + relative(base, full).split(sep).join('/');
     const ext = /\.[a-z0-9]+$/i.exec(name)?.[0].toLowerCase() ?? '';
     staticFiles.set(path, {
       body: readFileSync(full),
@@ -78,6 +79,10 @@ const loadStatic = (dir: string): void => {
   }
 };
 loadStatic(join(ROOT, 'public'));
+// This host's own files, over public/ (T363): the OpenAI domain-verification token of the ChatGPT plugin
+// whose MCP URL is this host, and its demo video. Vercel serves public/ only, so the plugin published on
+// page2ai-mcp-remote.vercel.app keeps its own token there.
+if (existsSync(join(ROOT, 'hosted'))) loadStatic(join(ROOT, 'hosted'));
 // The OpenAI domain-verification token (was a header rule in vercel.json).
 const challenge = staticFiles.get('/.well-known/openai-apps-challenge');
 if (challenge) Object.assign(challenge, { type: 'text/plain', cache: 'no-store' });
