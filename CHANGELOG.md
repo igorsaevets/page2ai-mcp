@@ -5,6 +5,28 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html); while the
 major version is `0`, a minor bump may carry breaking changes.
 
+## 0.11.1 - 2026-12-07
+
+### Added
+
+- **A refusal of an answer that is not the page says what it means (P2A-091).** `@page2ai/core` 0.4.37 refuses a
+  text the server itself labels as written for AI clients (`X-Human-Access: not-intended`, `X-Content-Audience: llm`,
+  `X-Content-Type: llm-instruction`; docs.jina.ai sends such a prompt to every client that is not a browser) with
+  code `ai-document`, and gives its older refusal of a Markdown copy the code `markdown-copy`. Neither message
+  carries a status or a content-type, so 0.11.0 added nothing after «Fetch failed: …». Now the next line reads «Some
+  sites answer requests that do not come from a browser with a text written for AI clients in place of their page,
+  so the same request will get the same text again.» («… with a Markdown copy …, … the same copy again.»), followed
+  on the local server by what else this server can do (`html`, Agent Bridge). The line is chosen by the error's code,
+  not by its words.
+
+### Changed
+
+- `@page2ai/core` ^0.4.37 (was ^0.4.35) for the server and for the `page2ai` CLI, so a fresh install gets these
+  refusals and core 0.4.36's fixes (the address guard decides IPv6 on the parsed address; frontmatter every YAML
+  parser reads).
+- The Claude Code plugin runs `page2ai-mcp@0.11.1`.
+- `context7.json` for Context7, and the OpenCode, Grok Build and Hermes steps in `llms-install.md`.
+
 ## 0.11.0 - 2026-12-06
 
 ### Added

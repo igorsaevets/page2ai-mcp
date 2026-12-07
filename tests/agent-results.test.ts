@@ -361,6 +361,35 @@ describe('page_to_markdown says what to do next', () => {
     expect(texts(await handlePageToMarkdown({ url }, LOCAL_SERVE))[0]).toBe('Unexpected error: socket hang up');
   });
 
+  // P2A-091 (0.11.1): core 0.4.37's two refusals of an answer that is not the page, with core's exact reasons. They
+  // carry a code and neither a status nor a content-type, so until 0.11.0 the agent got the first line only.
+  const AI_DOCUMENT = 'the server answered with a text it labels as written for AI clients (X-Human-Access: ' +
+    'not-intended, X-Content-Audience: llm, X-Content-Type: llm-instruction), not with the page a person sees; ' +
+    'page2ai returns only the page, never a copy written for AI clients';
+  const MARKDOWN_COPY = 'the server answered with Markdown (text/markdown) for a page address although the request ' +
+    'asked for HTML as a browser does; page2ai returns only the page, never a Markdown copy of it. If the address ' +
+    'is a Markdown file, pass its .md URL';
+  it.each([
+    ['ai-document', AI_DOCUMENT, 'with a text written for AI clients in place of their page, so the same request will get the same text again.'],
+    ['markdown-copy', MARKDOWN_COPY, 'with a Markdown copy in place of their page, so the same request will get the same copy again.'],
+  ] as const)('a %s refusal says the same request gets the same answer, and on the local server what else it can do', async (code, reason, step) => {
+    failWith(new FetchProtectionError(reason, url, code));
+    const local = texts(await handlePageToMarkdown({ url }, LOCAL_SERVE))[0]!.split('\n');
+    expect(local[0]).toBe(`Fetch failed: fetch-protected: ${reason} (url: ${url})`);
+    expect(local[1]).toBe(`Some sites answer requests that do not come from a browser ${step} ` +
+      'This server also converts a page\'s HTML passed as `html` together with its `url`.');
+    const hosted = texts(await handlePageToMarkdown({ url }))[0]!.split('\n');
+    expect(hosted).toEqual([local[0], `Some sites answer requests that do not come from a browser ${step}`]);
+    expect(hosted[1]).not.toMatch(ORDER_OR_OTHER_TOOL);
+  });
+
+  it('gives the step by the code, not by the words: the same reason without its code, or another code, gets none', async () => {
+    failWith(new FetchProtectionError(AI_DOCUMENT, url));
+    expect(texts(await handlePageToMarkdown({ url }, LOCAL_SERVE))[0]!.split('\n')).toHaveLength(1);
+    failWith(new FetchProtectionError(MARKDOWN_COPY, url, 'no-body'));
+    expect(texts(await handlePageToMarkdown({ url }, LOCAL_SERVE))[0]!.split('\n')).toHaveLength(1);
+  });
+
   it('names the address guard for a blocked address and a larger timeout_ms for a slow page', async () => {
     failWith(new SsrfBlockedError('SSRF guard blocked http://169.254.169.254/: metadata', url));
     expect(texts(await handlePageToMarkdown({ url }, LOCAL_SERVE))[0]).toContain('never opens private');
