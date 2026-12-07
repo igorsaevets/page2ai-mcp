@@ -1,0 +1,31 @@
+{
+  "$schema": "https://context7.com/schema/context7.json",
+  "projectTitle": "Page2AI MCP Server",
+  "description": "page2ai-mcp is a Model Context Protocol server with one tool, page_to_markdown, that turns a web page or its HTML into clean Markdown for LLMs. It runs locally over stdio through npx, or as a hosted Streamable HTTP endpoint for public pages. With the Agent Bridge of the Page2AI Chrome extension, the local server reads pages in the user's own browser.",
+  "excludeFolders": [
+    ".github",
+    "remote",
+    "wrapper",
+    "assets",
+    "tests",
+    "scripts",
+    "openai-plugin"
+  ],
+  "excludeFiles": [
+    "CHANGELOG.md",
+    "CODE_OF_CONDUCT.md",
+    "LICENSE.md",
+    "AGENTS.md",
+    "CONTRIBUTING.md",
+    "PRIVACY.md",
+    "SECURITY.md",
+    "SUPPORT.md"
+  ],
+  "rules": [
+    "Run the server locally with `npx -y page2ai-mcp` (Node.js 20.18.1 or later). It exposes one tool, `page_to_markdown`, and needs no API key.",
+    "The hosted endpoint https://page2ai.igorsaevets.com/api/mcp (Streamable HTTP, no key) reads public pages only: it takes `url` and `query`, not `html`, and has no pagination.",
+    "For a page behind a sign-in or rendered by JavaScript, pass its HTML as `html` (with its `url`), or use the Agent Bridge: extension 1.6.0 or later and PAGE2AI_BRIDGE_KEY on a local server.",
+    "Pass `query` to get only the sections that match a question (BM25). A long page comes back in parts: `max_length` sets the size, `start_index` reads the next part.",
+    "llms-install.md lists the one install command per client. OpenCode 2 lists servers under `mcp.servers`, Codex CLI under `[mcp_servers.<name>]` in config.toml."
+  ]
+}

@@ -27,6 +27,9 @@ then waits on stdin for an MCP client; that is normal, not a hang.
 | Codex CLI | `codex mcp add page2ai -- npx -y page2ai-mcp` |
 | Gemini CLI | `gemini mcp add page2ai npx -y page2ai-mcp` |
 | Antigravity | `agy mcp add page2ai npx -y page2ai-mcp` |
+| Grok Build | `grok mcp add page2ai -- npx -y page2ai-mcp` (writes `~/.grok/config.toml`) |
+| OpenCode | `opencode mcp add page2ai -- npx -y page2ai-mcp` (writes the project's `opencode.json`; add `--global` for every project) |
+| Hermes Agent | `hermes mcp add page2ai --command npx --args -y page2ai-mcp` |
 | VS Code (Copilot) | `code --add-mcp '{"name":"page2ai","command":"npx","args":["-y","page2ai-mcp"]}'` |
 | Claude Desktop | Easiest: download `page2ai-mcp-<version>.mcpb` from the [latest release](https://github.com/igorsaevets/page2ai-mcp/releases/latest); the user installs it via **Settings → Extensions → Advanced settings → Install Extension…**. Or add the JSON below to `claude_desktop_config.json` (macOS: `~/Library/Application Support/Claude/`, Windows: `%APPDATA%\Claude\`) and have the user fully restart Claude Desktop. |
 | Cursor | Add the JSON below to `~/.cursor/mcp.json` (or `.cursor/mcp.json` per-project) |
@@ -34,7 +37,9 @@ then waits on stdin for an MCP client; that is normal, not a hang.
 | Cline / other | Use the client's MCP settings UI or config file with the JSON below |
 
 Generic config block (`mcpServers` key; Zed uses `context_servers`, VS Code's
-`.vscode/mcp.json` uses `servers` with `"type": "stdio"`):
+`.vscode/mcp.json` uses `servers` with `"type": "stdio"`, OpenCode 2 uses `mcp.servers` with
+`"type": "local"` and a `command` array, Codex CLI uses `[mcp_servers.page2ai]` in
+`~/.codex/config.toml`; examples of both: https://page2ai.net/mcp/#config-files-by-client):
 
 ```json
 {
