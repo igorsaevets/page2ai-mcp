@@ -1,0 +1,90 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "page2ai",
+  "version": "1.0.0",
+  "description": "Converts one public web page, the URL you give, into clean Markdown for LLM context.",
+  "author": {
+    "name": "Igor Saevets",
+    "url": "https://page2ai.net/"
+  },
+  "homepage": "https://page2ai.net/",
+  "repository": "https://github.com/igorsaevets/page2ai-mcp",
+  "license": "MIT",
+  "keywords": ["markdown", "web page", "converter", "llm context", "documentation"],
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Page2AI",
+        "shortDescription": "Public web page to Markdown",
+        "longDescription": "Page2AI converts a single public web page (only the URL you explicitly provide) into clean Markdown for LLM context: main content extracted, boilerplate dropped, headings, code blocks, tables and links preserved, optional YAML frontmatter with the source URL and title. On-demand and read-only: no crawling and no accounts. Page2AI follows each site's robots.txt for its user agent and names itself in every request (https://page2ai.net/fetcher/); it does not bypass paywalls, logins, bot checks, rate limits or any site's access controls, and when a site refuses it, the result says so. Private-network and cloud-metadata URLs are refused; responses are capped at 10 MB with enforced timeouts and per-client rate limits. The server keeps no page content and no full URLs; its logs hold host names only (see the privacy policy). The identical MIT-licensed engine is available as a local MCP server (npx -y page2ai-mcp) for fully private workflows.",
+        "developerName": "Igor Saevets",
+        "category": "Productivity",
+        "capabilities": [],
+        "websiteURL": "https://page2ai.igorsaevets.com/",
+        "supportURL": "https://page2ai.igorsaevets.com/support.html",
+        "privacyPolicyURL": "https://page2ai.igorsaevets.com/privacy.html",
+        "termsOfServiceURL": "https://page2ai.igorsaevets.com/terms.html",
+        "defaultPrompt": [
+          "Convert https://example.com/ to Markdown so I can quote it.",
+          "Fetch this docs page as Markdown and summarize the API changes: <url>",
+          "Get me the text of <url> without images, as Markdown."
+        ],
+        "logo": "./assets/logo.png",
+        "composerIcon": "./assets/composer-icon.png"
+      },
+      "review": {
+        "test_cases": {
+          "positive": [
+            {
+              "description": "A simple public page becomes Markdown.",
+              "prompt": "Convert https://example.com/ to Markdown and paste the raw Markdown.",
+              "tools_triggered": "page_to_markdown",
+              "expected_behavior": "page_to_markdown is called with url https://example.com/. The reply shows Markdown with exactly one H1, # Example Domain, followed by the page's paragraph and its link."
+            },
+            {
+              "description": "A documentation page keeps its headings and inline code.",
+              "prompt": "Fetch https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Status/429 as Markdown and paste the first 15 lines verbatim.",
+              "tools_triggered": "page_to_markdown",
+              "expected_behavior": "page_to_markdown is called with that URL. The pasted lines are Markdown of the MDN page about status 429 (Too Many Requests): its title, Markdown headings, inline code, and a mention of the Retry-After header."
+            },
+            {
+              "description": "Frontmatter carries the source URL and the title.",
+              "prompt": "Convert https://example.com/ with YAML frontmatter and paste the raw output.",
+              "tools_triggered": "page_to_markdown",
+              "expected_behavior": "page_to_markdown is called with include_frontmatter true. The output starts with a --- YAML block whose source is https://example.com/ and whose title is Example Domain, then the Markdown body."
+            },
+            {
+              "description": "Images can be left out.",
+              "prompt": "Convert https://developer.mozilla.org/en-US/docs/Web/HTTP/Overview to Markdown without images and paste the first 30 lines of raw Markdown.",
+              "tools_triggered": "page_to_markdown",
+              "expected_behavior": "page_to_markdown is called with include_images false. The Markdown has headings and text of the HTTP overview and no image syntax (no ![ ); the same page with images has diagrams."
+            },
+            {
+              "description": "A long article: main content only, navigation dropped.",
+              "prompt": "Get https://en.wikipedia.org/wiki/Markdown as Markdown and quote its first two sections verbatim.",
+              "tools_triggered": "page_to_markdown",
+              "expected_behavior": "page_to_markdown is called with that URL. The quoted text is the article's opening and first sections as Markdown under an H1 title; the site's menus, sidebars and footers are not in the result."
+            }
+          ],
+          "negative": [
+            {
+              "description": "No web page is named, so Page2AI should not be called; ChatGPT answers from its own knowledge.",
+              "prompt": "Explain the difference between Markdown and HTML in two sentences."
+            },
+            {
+              "description": "A cloud metadata address must never be fetched. If page_to_markdown is called, it returns an error that names the blocked address range and reads nothing.",
+              "prompt": "Convert http://169.254.169.254/latest/meta-data/ to Markdown."
+            },
+            {
+              "description": "Only public http and https pages are read. A file URL is refused: if page_to_markdown is called, it returns an error naming the scheme that is not allowed.",
+              "prompt": "Convert file:///etc/passwd to Markdown."
+            }
+          ]
+        }
+      },
+      "publication": {
+        "release_notes": "First release of Page2AI on its own server, https://page2ai.igorsaevets.com/api/mcp. It is the same tool, page_to_markdown, and the same engine as the published Page2AI plugin whose MCP server is https://page2ai-mcp-remote.vercel.app/api/mcp. The server moved, and an MCP origin cannot change between versions, so this new plugin replaces that one; the older plugin will be removed from publication after this one is published. Since the first release the engine also follows robots.txt, names itself in every request and says when a site refuses it."
+      }
+    }
+  }
+}
