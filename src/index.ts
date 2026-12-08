@@ -15,7 +15,8 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import { Server } from '@modelcontextprotocol/server';
-import { LOCAL_SERVE, handlePageToMarkdown, pageToMarkdownDefinition, setBridge } from './tools/page-to-markdown.js';
+import { LOCAL_SERVE, handlePageToMarkdown, pageToMarkdownDefinitionFor, setBridge } from './tools/page-to-markdown.js';
+import { PDF_SWITCH_ENV, pdfStateAtStart } from './tools/pdf-settings.js';
 import { BridgeServer } from './bridge/server.js';
 import { DEFAULT_BRIDGE_PORT, BRIDGE_PORT_RANGE } from './bridge/protocol.js';
 import { BRIDGE_KEY_ENV, parseBridgeKeys } from './bridge/keys.js';
@@ -46,17 +47,28 @@ const SERVER_VERSION = ((): string => {
 // search has deferred them, and cuts them at 4,096 characters (code.claude.com/docs/en/mcp,
 // «Tool search for MCP server authors», read 2026-10-31). Every session that connects the
 // server pays for them, so they stay short: what the tool is for, and when to reach for it.
-const INSTRUCTIONS =
-  'Page2AI reads web pages as clean Markdown. Use page_to_markdown when a task needs the text of a web ' +
-  'page (documentation, an article, a README, a reference page), or Markdown from HTML you already have, ' +
-  'e.g. from a browser tool. A long page comes back in parts with a list of its sections to jump to; when ' +
-  'a site refuses the server, the result says why.';
-
 // Log to stderr — stdio transport uses stdout for JSON-RPC frames, so anything
 // written to stderr is safe (Claude Desktop logs it to the debug console).
 const log = (msg: string): void => {
   process.stderr.write(`[${SERVER_NAME}] ${msg}\n`);
 };
+
+// PDFs (0.13.0, P2A-098 part 2): read unless PAGE2AI_PDF=off, and only where core can (Node 22.13.0+, unpdf 3.0.0).
+// Decided once here; the description, the instructions and the refusals all say the same.
+const pdfStart = pdfStateAtStart(process.env);
+for (const problem of pdfStart.problems) log(problem);
+const PDF_STATE = pdfStart.state;
+log(PDF_STATE.read
+  ? `PDFs: read (text layer, in a worker thread); ${PDF_SWITCH_ENV}=off turns this off`
+  : `PDFs: not read: ${PDF_STATE.why}`);
+const LOCAL = { ...LOCAL_SERVE, pdf: PDF_STATE };
+const TOOL_DEFINITION = pageToMarkdownDefinitionFor(PDF_STATE);
+
+const INSTRUCTIONS =
+  'Page2AI reads web pages as clean Markdown. Use page_to_markdown when a task needs the text of a web ' +
+  `page (documentation, an article, a README, a reference page)${PDF_STATE.read ? ' or of a PDF with a text layer' : ''}, ` +
+  'or Markdown from HTML you already have, e.g. from a browser tool. A long page comes back in parts with a list of ' +
+  'its sections to jump to; when a site refuses the server, the result says why.';
 
 // Called once per connection by serveStdio, after the era is known. Registration
 // is identical for both eras — the SDK adapts the wire format underneath.
@@ -81,14 +93,14 @@ const buildServer = (): Server => {
   );
 
   server.setRequestHandler('tools/list', async () => ({
-    tools: [pageToMarkdownDefinition],
+    tools: [TOOL_DEFINITION],
   }));
 
   server.setRequestHandler('tools/call', async (request) => {
     const toolName = request.params.name;
     const toolArgs = request.params.arguments ?? {};
     if (toolName === 'page_to_markdown') {
-      return handlePageToMarkdown(toolArgs, LOCAL_SERVE);
+      return handlePageToMarkdown(toolArgs, LOCAL);
     }
     return {
       isError: true,

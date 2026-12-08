@@ -5,6 +5,39 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html); while the
 major version is `0`, a minor bump may carry breaking changes.
 
+## 0.13.0 - 2026-12-08
+
+### Added
+
+- **The local server reads PDFs (P2A-098).** Agents doing legal and government research pass `page_to_markdown` PDF
+  addresses (court opinions, USCIS manuals, the Federal Register), and until 0.12.0 each was refused, «content-type
+  "application/pdf" not in accepted set». The server now asks `@page2ai/core` 0.5.1 to read a PDF's text layer (core's
+  `pdf` option; unpdf 3.0.0, now a dependency of this package, in a worker thread with core's caps: 32 MiB, 500 pages,
+  2,000,000 characters, 20 s). The text comes page by page, each page opening with `<!-- page N -->`; lines are as
+  pdf.js extracts them, with no layout, pictures or OCR. `PAGE2AI_PDF=off` (or `0`, `false`, `no`) restores the old
+  refusal, and the refusal then says why.
+- **`pages`**: the pages to read, `"4"`, `"4-9"` or `"120-"` (core's `pdfPages`). A read cut by a cap names the pages it
+  left and the `pages` value that reads them.
+- **The first part of a long PDF lists its pages** («Pages, as start_index (length): page»), at most 40 entries, so an
+  agent opens page 120 of a 207-page rule without reading the pages before it. The entries come from core's own page
+  markers only: a line of the PDF that looks like a marker or a heading comes with a backslash (core's escapePdfLine)
+  and is never listed.
+- **A line for every `pdf-` refusal code** (encrypted, no text layer, broken, page range, timeout, memory, not a PDF,
+  too large, reader missing or another version, Node too old), chosen by the code.
+- **What the server says about PDFs is decided at start-up**: on Node below 22.13.0, or with `PAGE2AI_PDF=off`, the
+  tool description and the instructions say it reads no PDFs and why, and a PDF address is refused with that reason.
+- An address whose path ends in `.pdf` is read by the server while Agent Bridge is connected: the extension reads no
+  PDFs (yet). A PDF at another address still goes to the browser first, as before.
+- CI runs the built server over stdio on a PDF served behind a local proxy (`scripts/pdf-stdio.mjs`): the pages come
+  back, a forged marker line comes back escaped, `PAGE2AI_PDF=off` refuses, and every stdout line is JSON-RPC, also
+  when the reader's thread writes to its stdout, stderr and console (a stand-in thread loaded through core's test
+  hooks). A control arm whose thread writes straight to file descriptor 1 fails the check; the script fails on 0.12.0.
+
+### Unchanged
+
+- The hosted endpoint (`remote/`) reads no PDFs and keeps its reviewed description and schema: it never passes core's
+  `pdf` option, and its content-type line is word for word the same (DECISIONS T375: the directory reviews first).
+
 ## 0.12.0 - 2026-12-08
 
 ### Added

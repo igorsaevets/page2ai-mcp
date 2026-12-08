@@ -10,7 +10,34 @@
 // when or how other tools should be used» or «return system instructions through app responses»;
 // until 0.10.1 these ended «Read the page through a browser tool instead.» on the hosted endpoint.
 
-import { FetchProtectionError, SsrfBlockedError } from '@page2ai/core';
+import { DEFAULT_MAX_PDF_BYTES, FetchProtectionError, PDF_MIN_NODE, SsrfBlockedError } from '@page2ai/core';
+import type { FetchProtectionCode } from '@page2ai/core';
+import type { PdfState } from './pdf-settings.js';
+
+// 0.13.0 (P2A-098): the local server reads PDFs (core's `pdf` option) and core refuses what it cannot read with a
+// `pdf-` code; each code gets its own line here, chosen by the code, never by the message's wording. The hosted
+// endpoint reads no PDFs and keeps its content-type line word for word.
+const PDF_MIB = Math.round(DEFAULT_MAX_PDF_BYTES / (1024 * 1024));
+const PDF_STEPS: Partial<Record<FetchProtectionCode, () => string>> = {
+  'pdf-encrypted': () => 'The PDF is locked with a password that is needed to open it, and this server has no password ' +
+    'to give, so the same request will be refused again.',
+  'pdf-no-text': () => 'The PDF has no text layer (a scan, or pages of pictures), and this server reads only the text ' +
+    'layer of a PDF, with no OCR, so the same request will get the same answer.',
+  'pdf-broken': () => 'The PDF reader could not read this file: it may be damaged or incomplete, so the same request ' +
+    'will fail again.',
+  'pdf-page-range': () => 'Pages count from 1 up to the page count of the PDF, which the line above gives; `pages` ' +
+    'outside that range names no page.',
+  'pdf-timeout': () => 'Reading the PDF took longer than this server allows (20 s); a shorter `pages` range takes less time.',
+  'pdf-memory': () => 'Reading the PDF needed more memory than this server allows; a shorter `pages` range needs less.',
+  'pdf-not-pdf': () => 'The address said it serves a PDF, but the file is not one, so the same request will be refused again.',
+  'pdf-too-large': () => `The PDF is larger than the ${PDF_MIB} MiB this server reads.`,
+  'pdf-reader-missing': () => 'This server\'s PDF reader (unpdf 3.0.0) is not installed beside it, so it reads no PDFs; ' +
+    'a fresh install of the server brings it.',
+  'pdf-reader-version': () => 'This server reads PDFs with unpdf 3.0.0 only, and another version is installed beside ' +
+    'it, so it reads no PDFs; a fresh install of the server brings 3.0.0.',
+  'pdf-node-version': () => `This server runs on Node ${process.versions.node}, and reading PDFs needs Node ` +
+    `${PDF_MIN_NODE} or later; web pages read on this Node as before.`,
+};
 
 export interface StepContext {
   /**
@@ -21,6 +48,8 @@ export interface StepContext {
   timeoutMs: number;
   /** The local server takes a longer timeout_ms; the hosted endpoint clamps it. */
   local: boolean;
+  /** The local server only: whether it reads PDFs, and if not, why (0.13.0). */
+  pdf?: PdfState;
 }
 
 // core's wording: `HTTP 403 Forbidden, content-type=...`; a 3xx without Location is not a status answer.
@@ -58,6 +87,8 @@ export const nextStepForError = (e: unknown, ctx: StepContext): string | null =>
     return 'Some sites answer requests that do not come from a browser with a Markdown copy in place of their page, ' +
       `so the same request will get the same copy again.${ctx.serverFact}`;
   }
+  const pdfStep = code ? PDF_STEPS[code] : undefined;
+  if (pdfStep) return pdfStep();
   const status = statusOf(msg);
   if (status !== null && status >= 400) {
     if (status === 404 || status === 410) {
@@ -77,7 +108,14 @@ export const nextStepForError = (e: unknown, ctx: StepContext): string | null =>
       `so the same request will be refused again.${ctx.serverFact}`;
   }
   const type = /content-type "([^";]+)/.exec(msg);
-  if (type) return `This address serves ${type[1]!.trim()}, not a web page: page_to_markdown reads HTML pages and text files only.`;
+  if (type) {
+    const served = type[1]!.trim();
+    // A local server that reads no PDFs says why: its switch, or what core found missing at start-up.
+    if (ctx.local && ctx.pdf && !ctx.pdf.read && /^application\/(x-)?pdf$/i.test(served)) {
+      return `This address serves ${served}, and this server reads no PDFs: ${ctx.pdf.why ?? 'PDF reading is off'}.`;
+    }
+    return `This address serves ${served}, not a web page: page_to_markdown reads HTML pages and text files only.`;
+  }
   if (/exceeds \d+ bytes cap/.test(msg)) return 'The page is larger than the 10 MB this tool reads.';
   if (/more than \d+ redirects/.test(msg)) return 'The address redirects in a loop.';
   return null;
