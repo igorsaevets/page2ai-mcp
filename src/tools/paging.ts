@@ -173,6 +173,54 @@ export const sectionList = (text: string): string => {
   return ['Sections, as start_index (length): heading', ...lines].join('\n');
 };
 
+// A PDF's text (core 0.5.0 with `pdf: true`) has no headings to list: every line of the PDF's own that starts with
+// `#` or `<` comes with a backslash before it (core's escapePdfLine), so no line of the PDF can pass for a heading or
+// for a page marker. The page markers are core's own lines, `<!-- page 12 -->` or `<!-- page 3 (printed iii) -->`,
+// each opening its page; a marker counts only as a whole line, outside the frontmatter, with a number above the last.
+const PAGE_MARKER = /^<!-- page ([1-9]\d{0,5})(?: \(printed ([^()\n]{1,24})\))? -->$/;
+
+export interface PdfPage {
+  n: number;
+  printed?: string;
+  at: number;
+}
+
+/** The pages of a PDF's text as core wrote them: the number, the printed label if it differs, the offset. */
+export const pagesOf = (text: string): PdfPage[] => {
+  const pages: PdfPage[] = [];
+  for (const line of linesOf(text)) {
+    if (!line.free) continue;
+    const m = PAGE_MARKER.exec(line.text);
+    if (!m) continue;
+    const n = Number(m[1]);
+    if (pages.length > 0 && n <= pages[pages.length - 1]!.n) continue;
+    pages.push({ n, ...(m[2] ? { printed: m[2] } : {}), at: line.at });
+  }
+  return pages;
+};
+
+/**
+ * The list of pages that goes with the first part of a long PDF, in place of the list of sections: at most
+ * SECTIONS_LISTED entries, each a page or a run of pages with its start_index and length, so an agent can open page
+ * 120 of a 207-page rule without reading the 119 before it. Null when the text holds no page marker.
+ */
+export const pageList = (text: string): string | null => {
+  const pages = pagesOf(text);
+  if (pages.length === 0) return null;
+  const per = Math.ceil(pages.length / SECTIONS_LISTED);
+  const lines: string[] = [];
+  for (let i = 0; i < pages.length; i += per) {
+    const first = pages[i]!;
+    const last = pages[Math.min(i + per, pages.length) - 1]!;
+    const end = i + per < pages.length ? pages[i + per]!.at : text.length;
+    const label = first === last
+      ? `page ${first.n}${first.printed ? ` (printed ${first.printed})` : ''}`
+      : `pages ${first.n}-${last.n}`;
+    lines.push(`- ${first.at} (${end - first.at}): ${label}`);
+  }
+  return ['Pages, as start_index (length): page', ...lines].join('\n');
+};
+
 // Pages read in parts, so that a later part is cut from the same text as the first: fetching
 // again would cost the site a request, would open the page in the user's browser again
 // through Agent Bridge, and would shift every offset if the page changed in between. Kept in

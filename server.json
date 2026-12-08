@@ -8,12 +8,12 @@
     "source": "github"
   },
   "websiteUrl": "https://igorsaevets.github.io/page2ai-docs/mcp/",
-  "version": "0.12.0",
+  "version": "0.13.0",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "@page2ai/mcp",
-      "version": "0.12.0",
+      "version": "0.13.0",
       "transport": {
         "type": "stdio"
       },
@@ -27,6 +27,12 @@
         {
           "name": "PAGE2AI_BRIDGE",
           "description": "Optional. off (or 0, false, no): the server opens no Agent Bridge port at all and fetches every page itself. Unset, every running server holds one port of 127.0.0.1:3025-3032, key or no key, so the extension's popup can say a server has no key.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "PAGE2AI_PDF",
+          "description": "Optional. off (or 0, false, no): the server reads no PDFs and refuses a PDF address saying so. Unset, it reads PDFs that carry a text layer (Node 22.13.0 or later), page by page.",
           "isRequired": false,
           "isSecret": false
         }

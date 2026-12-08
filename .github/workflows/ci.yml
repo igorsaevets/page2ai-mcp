@@ -78,6 +78,12 @@ jobs:
         # PAGE2AI_BRIDGE_PORT only moved it (P2A-087). A control arm proves the probe sees a listener.
         run: node scripts/bridge-off.mjs dist/index.js
 
+      - name: The built server reads a PDF over stdio and writes nothing but JSON-RPC to stdout
+        # 0.13.0 (P2A-098): a PDF served behind a local proxy comes back page by page (on Node 20 it is refused
+        # with a reason that names Node), PAGE2AI_PDF=off refuses it, and a reader thread that writes to its
+        # stdout, stderr and console leaves the JSON-RPC channel clean. Fails on 0.12.0.
+        run: node scripts/pdf-stdio.mjs dist/index.js
+
       - name: The built server answers --version with its package version
         # The one way to see which server a name-only npx install runs (T180).
         run: test "$(timeout 10 node dist/index.js --version < /dev/null)" = "$(node -p "require('./package.json').version")"

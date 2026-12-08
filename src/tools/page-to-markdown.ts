@@ -12,7 +12,9 @@ import {
   findIpBlockReason,
   SsrfBlockedError,
   FetchProtectionError,
+  parsePdfPages,
 } from '@page2ai/core';
+import type { PdfState } from './pdf-settings.js';
 import type { CallToolResult } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import type { BridgeServer } from '../bridge/server.js';
@@ -25,6 +27,7 @@ import {
   cutAt,
   keepPage,
   keptPage,
+  pageList,
   querySections,
   sectionList,
   tableHeaderAt,
@@ -49,6 +52,11 @@ const QUERY_TEXT =
   'A free-text query to filter the page by relevance. When given, only the sections whose text ' +
   'matches the query are returned, ranked by BM25 and fitted into max_length. Ignores start_index. ' +
   'For the full page, omit this parameter.';
+// core's own name for it is pdfPages (0.5.0); the tool says `pages` (P2A-098 part 2).
+const PAGES_TEXT =
+  'PDFs only: the pages to read, counting from 1: "4", "4-9", or "120-" for page 120 to the end. Without it a PDF ' +
+  'is read from page 1 up to 500 pages or 2,000,000 characters, and a cut read names the pages it left. ' +
+  'A web page ignores it.';
 
 export const pageToMarkdownInputSchema = z.object({
   url: z.string().url().optional().describe(URL_TEXT),
@@ -68,6 +76,7 @@ export const pageToMarkdownInputSchema = z.object({
     `${MAX_LENGTH_TEXT} Default: ${DEFAULT_MAX_LENGTH}.`,
   ),
   start_index: z.number().int().min(0).optional().default(0).describe(`${START_INDEX_TEXT} Default: 0.`),
+  pages: z.string().max(40).optional().describe(PAGES_TEXT),
 }).refine((data) => data.url !== undefined || data.html !== undefined, {
   message: 'Provide `url`, `html`, or both.',
 });
@@ -76,6 +85,15 @@ export type PageToMarkdownInput = z.infer<typeof pageToMarkdownInputSchema>;
 
 // Alias to the MCP SDK type so the shape stays in sync with protocol changes.
 export type PageToMarkdownResult = CallToolResult;
+
+// What the local server's description says about PDFs (0.13.0, P2A-098), decided at start-up (pdf-settings.ts). The
+// hosted definition below has no such sentence: the hosted endpoint reads no PDFs (DECISIONS T375).
+export const pdfSentence = (pdf: PdfState): string => (pdf.read
+  ? 'It also reads a PDF that carries a text layer (court opinions, government documents, papers): the text comes ' +
+    'page by page, each page opening with a `<!-- page N -->` line, without layout, pictures or OCR; `pages` reads ' +
+    'a page range, and the first part of a long PDF lists its pages. A scanned PDF, a password-protected one or one ' +
+    'over 32 MiB is refused with the reason. '
+  : `This server reads no PDFs (${pdf.why ?? 'PDF reading is off'}), so a PDF address is refused with that reason. `);
 
 export const pageToMarkdownDefinition = {
   name: 'page_to_markdown',
@@ -96,6 +114,7 @@ export const pageToMarkdownDefinition = {
     'It requests only the URL given, as a browser opens a page, so docs sites return the page ' +
     'itself, not a Markdown copy of it; a URL that names a Markdown or text file (a raw GitHub ' +
     'README.md, an llms.txt) comes back as written. ' +
+    pdfSentence({ read: true }) +
     'A long page comes back in parts (`max_length`, `start_index`), the first part listing the page\'s ' +
     'sections; pass `query` to get only the sections relevant to a question (BM25 ranking, no API call). ' +
     'A page the server cannot read comes back with a note saying why, and what else this server can do. ' +
@@ -152,6 +171,11 @@ export const pageToMarkdownDefinition = {
         default: 0,
         description: START_INDEX_TEXT,
       },
+      pages: {
+        type: 'string' as const,
+        maxLength: 40,
+        description: PAGES_TEXT,
+      },
     },
     additionalProperties: false,
   },
@@ -165,6 +189,12 @@ export const pageToMarkdownDefinition = {
     destructiveHint: false,
   },
 };
+
+/** The local definition as this server states it: the PDF sentence follows the state found at start-up. */
+export const pageToMarkdownDefinitionFor = (pdf: PdfState): typeof pageToMarkdownDefinition => ({
+  ...pageToMarkdownDefinition,
+  description: pageToMarkdownDefinition.description.replace(pdfSentence({ read: true }), pdfSentence(pdf)),
+});
 
 // The hosted endpoint (remote/) serves the contract for directory-reviewed plugins
 // (ChatGPT approved 2026-09-11). OpenAI rescans the live server and, after its automated
@@ -238,9 +268,14 @@ export const setBridge = (bridge: BridgeServer | null, unavailable: string | nul
 export interface ServeOptions {
   defaultMaxLength?: number;
   local?: boolean;
+  /** The local server only (0.13.0): whether it reads PDFs. The hosted endpoint passes none and reads none. */
+  pdf?: PdfState;
 }
 
-export const LOCAL_SERVE: ServeOptions = { defaultMaxLength: DEFAULT_MAX_LENGTH, local: true };
+export const LOCAL_SERVE: ServeOptions = { defaultMaxLength: DEFAULT_MAX_LENGTH, local: true, pdf: { read: true } };
+
+// core's option is named pdfPages; this tool's input is `pages`, so core's own text says `pages` here too.
+const toolWords = (s: string): string => s.replace(/\bpdfPages\b/g, 'pages');
 
 export const handlePageToMarkdown = async (
   rawInput: unknown,
@@ -263,10 +298,22 @@ export const handlePageToMarkdown = async (
     return errorResult('Invalid input: url: only http:// and https:// addresses are accepted');
   }
 
+  // `pages` is checked by core's own parser before anything is fetched; a web page ignores it.
+  const readPdf = serve.local === true && serve.pdf?.read === true;
+  if (input.pages !== undefined) {
+    try {
+      parsePdfPages(input.pages);
+    } catch (e) {
+      return errorResult(`Invalid input: pages: ${toolWords(e instanceof Error ? e.message : String(e))}`);
+    }
+  }
+
   const parts: Parts = {
     maxLength: input.max_length ?? serve.defaultMaxLength,
     start: input.query ? 0 : input.start_index,
-    key: input.url === undefined ? null : JSON.stringify([input.url, input.include_images, input.include_frontmatter]),
+    key: input.url === undefined
+      ? null
+      : JSON.stringify([input.url, input.include_images, input.include_frontmatter, input.pages ?? null]),
     again: input.url === undefined ? 'html' : input.html === undefined ? 'url' : 'url+html',
     query: input.query?.trim() || undefined,
   };
@@ -318,7 +365,12 @@ export const handlePageToMarkdown = async (
   // time a second time. The protocol's code decides, never the message's wording
   // (0.5.2 matched /timed out/, so a tab-load failure worded so was not retried).
   let bridgeNote: string | null = null;
-  if (bridgeRef?.isConnected()) {
+  // 0.13.0: an address whose path ends in .pdf is read by this server's PDF reader, not in the browser: the
+  // extension (1.7.11) reads no PDFs (BL-79). A PDF at another address still goes to the browser, as before.
+  const pdfByName = readPdf && /\.pdf$/i.test(new URL(url).pathname);
+  if (pdfByName && bridgeRef?.isConnected()) {
+    bridgeNote = 'Fetched without the browser: the Page2AI extension reads no PDFs, and this server reads their text layer.';
+  } else if (bridgeRef?.isConnected()) {
     const blocked = await bridgeBlock(url);
     if (blocked) return errorResult(`URL blocked by SSRF guard: ${blocked.message}`);
     try {
@@ -362,8 +414,27 @@ export const handlePageToMarkdown = async (
       timeoutMs: input.timeout_ms,
       includeImages: input.include_images,
       includeFrontmatter: input.include_frontmatter,
+      // 0.13.0 (P2A-098): the local server reads PDFs unless PAGE2AI_PDF=off or core cannot on this Node.
+      ...(readPdf ? { pdf: true, ...(input.pages !== undefined ? { pdfPages: input.pages } : {}) } : {}),
     });
     const notes: string[] = [];
+    if (result.source === 'pdf' && result.pdf) {
+      // A PDF has no headings to list: its first part lists its pages instead (paging.ts pageList).
+      parts.pdf = true;
+      const cut = result.pdf.truncated;
+      if (cut) {
+        result.markdown = result.markdown.replace(
+          /^(\[pages? [^\]\n]* not read: [^\]\n]*; pass )pdfPages( "[^"\n]*" to read (?:it|them)\])$/m,
+          '$1pages$2',
+        );
+        notes.push(`This PDF has ${result.pdf.pages} pages and pages ${cut.next} were not read: ${toolWords(cut.reason)}. ` +
+          `Calling page_to_markdown again with the same url and pages "${cut.next}" reads them.`);
+      }
+    } else if (input.pages !== undefined) {
+      notes.push(readPdf
+        ? '`pages` applies to PDFs only, and this address served a web page, so it was not used.'
+        : `\`pages\` was not used: this server reads no PDFs (${serve.pdf?.why ?? 'PDF reading is off'}).`);
+    }
     // core's baseUrl is the address the fetch ended on (or a <base href> the page names).
     // A redirect is always reported: the agent needs to know which page it got, whether or
     // not the landing is a sign-in page (the bridge path has done this since 0.5.3).
@@ -399,12 +470,14 @@ export const handlePageToMarkdown = async (
       serverFact: serverFact(serve),
       timeoutMs: input.timeout_ms,
       local: serve.local === true,
+      ...(serve.local === true && serve.pdf ? { pdf: serve.pdf } : {}),
     });
     if (e instanceof SsrfBlockedError) {
       return fetchError(`URL blocked by SSRF guard: ${e.message}`, step, bridgeNote);
     }
     if (e instanceof FetchProtectionError) {
-      return fetchError(`Fetch failed: ${e.message}`, step, bridgeNote);
+      const message = e.code?.startsWith('pdf-') ? toolWords(e.message) : e.message;
+      return fetchError(`Fetch failed: ${message}`, step, bridgeNote);
     }
     if (e instanceof Error && e.name === 'AbortError') {
       return fetchError(`Fetch timed out after ${input.timeout_ms}ms: ${url}`, step, bridgeNote);
@@ -451,6 +524,8 @@ interface Parts {
   again: 'url' | 'url+html' | 'html';
   /** BM25 query: when set, only matching sections are returned. */
   query?: string;
+  /** The text is a PDF's (core's `source: 'pdf'`): the first part lists its pages, not its headings. */
+  pdf?: boolean;
 }
 
 const withNotes = (text: string, notes: string[]): PageToMarkdownResult => ({
@@ -470,7 +545,9 @@ const partOf = (text: string, notes: string[], parts: Parts): PageToMarkdownResu
     }
     // No sections matched or no headings on the page: fall through to normal paging
     // with a note, so the agent still gets the page content.
-    notes = [...notes, `No sections matched the query "${parts.query}". Returning the page without filtering.`];
+    notes = [...notes, parts.pdf
+      ? `A PDF has no headings for query "${parts.query}" to rank, so the PDF comes back without filtering; a long one lists its pages on its first part.`
+      : `No sections matched the query "${parts.query}". Returning the page without filtering.`];
   }
 
   const { maxLength, start } = parts;
@@ -482,10 +559,10 @@ const partOf = (text: string, notes: string[], parts: Parts): PageToMarkdownResu
   if (parts.key && end < text.length) keepPage(parts.key, text);
   const header = start > 0 ? tableHeaderAt(text, start) : null;
   const part = header ? header + text.slice(start, end) : text.slice(start, end);
-  return withNotes(part, [...notes, partNote(text, start, end, parts.again)]);
+  return withNotes(part, [...notes, partNote(text, start, end, parts.again, parts.pdf === true)]);
 };
 
-const partNote = (text: string, start: number, end: number, again: Parts['again']): string => {
+const partNote = (text: string, start: number, end: number, again: Parts['again'], pdf = false): string => {
   const total = text.length;
   if (end >= total) return `Characters ${start}-${total} of ${total}: the end of the page.`;
   if (start > 0) return `Characters ${start}-${end} of ${total}. Next part: start_index ${end}.`;
@@ -495,6 +572,11 @@ const partNote = (text: string, start: number, end: number, again: Parts['again'
       (again === 'url+html'
         ? `, without html: the text is kept for ${KEEP_MINUTES} minutes (after that, send the html again)`
         : `; the text is kept for ${KEEP_MINUTES} minutes, so every part comes from this same copy`);
+  const pages = pdf ? pageList(text) : null;
+  if (pages) {
+    return `This is the start of a long PDF: characters 0-${end} of ${total}. For the next part, ${how}. ` +
+      'To read some pages only, pass their start_index, and their length as max_length.\n' + pages;
+  }
   return `This is the start of a long page: characters 0-${end} of ${total}. For the next part, ${how}. ` +
     'To read one section only, pass its start_index, and its length as max_length.\n' + sectionList(text);
 };

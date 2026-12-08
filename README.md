@@ -337,6 +337,16 @@ Environment variables of the local server, all optional:
 
 Planned: a `profile` argument (`auto | docs | marketing | research | dashboard | wordpress-marketing`).
 
+## PDFs
+
+Since 0.13.0 the local server reads a PDF that carries a text layer (P2A-098): court opinions, government documents,
+papers. The text comes page by page, each page opening with `<!-- page N -->`, as pdf.js extracts it: no layout,
+pictures or OCR. `pages` reads a range (`"4"`, `"4-9"`, `"120-"`), and the first part of a long PDF lists its pages
+with their `start_index`. Refused, with the reason: a scan (no text layer), a PDF that needs a password, one over
+32 MiB, and any PDF on Node below 22.13.0. `PAGE2AI_PDF=off` turns PDF reading off. The reader (unpdf 3.0.0, pdf.js
+inside) runs in a worker thread with a memory and time limit; that is a courtesy to your machine, not a security
+boundary. The hosted endpoint reads no PDFs.
+
 ## Privacy
 
 `@page2ai/mcp` collects no data, sends no telemetry, and makes no external network calls
