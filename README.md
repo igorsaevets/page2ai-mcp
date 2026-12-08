@@ -331,7 +331,8 @@ Environment variables of the local server, all optional:
 | Variable | Default | Effect |
 |---|---|---|
 | `PAGE2AI_BRIDGE_KEY` | — | The Agent Bridge key(s) from the Page2AI popup, comma-separated. Without one the bridge connects no browser |
-| `PAGE2AI_BRIDGE_PORT` | `3025` | Port of the Agent Bridge on 127.0.0.1. The extension connects to 3025 only, so change it for tests, not for a browser. If it is taken (another running instance), the server starts without the bridge |
+| `PAGE2AI_BRIDGE` | on | `off` (or `0`, `false`, `no`; 0.12.0 or later): the server opens no Agent Bridge port at all and fetches every page itself. Each running server otherwise holds one port of 3025–3032, key or no key, and a ninth server gets no bridge. Leave it unset if you may use the bridge: without a key, the listener is what lets the extension's popup say that the server has no key |
+| `PAGE2AI_BRIDGE_PORT` | first free of 3025–3032 | One fixed port for the Agent Bridge on 127.0.0.1. The extension (1.7.0 or later) scans 3025–3032 only, so a port outside that range is for tests. If the port is taken (another running instance), the server starts without the bridge |
 | `PAGE2AI_BRIDGE_ORIGINS` | — | Exact origins of unpacked or self-built Chrome builds the bridge accepts besides Page2AI's Web Store ID, comma-separated (`chrome-extension://<id>`). Firefox needs none |
 
 Planned: a `profile` argument (`auto | docs | marketing | research | dashboard | wordpress-marketing`).

@@ -19,6 +19,7 @@ import { LOCAL_SERVE, handlePageToMarkdown, pageToMarkdownDefinition, setBridge 
 import { BridgeServer } from './bridge/server.js';
 import { DEFAULT_BRIDGE_PORT, BRIDGE_PORT_RANGE } from './bridge/protocol.js';
 import { BRIDGE_KEY_ENV, parseBridgeKeys } from './bridge/keys.js';
+import { BRIDGE_OFF_REASON, BRIDGE_SWITCH_ENV, parseBridgeSettings } from './bridge/settings.js';
 
 const SERVER_NAME = 'page2ai-mcp';
 
@@ -113,14 +114,25 @@ const handle = serveStdio(buildServer, {
 });
 
 // --- Agent Bridge: localhost WS for the Page2AI browser extension ---
-// Starts only in local mode (not on Vercel/serverless). The extension connects
+// Starts only in local mode (not on Vercel/serverless) and not with PAGE2AI_BRIDGE=off. The extension connects
 // when the user enables "Agent Bridge" in its popup and this server holds the key
 // the popup shows. When connected, page_to_markdown routes through the user's browser.
 const isServerless = !!(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
 let bridge: BridgeServer | null = null;
+// PAGE2AI_BRIDGE=off and PAGE2AI_BRIDGE_PORT (src/bridge/settings.ts); a value it does not understand is logged
+// by name, never by value.
+const bridgeSettings = isServerless ? null : parseBridgeSettings(process.env);
+for (const problem of bridgeSettings?.problems ?? []) log(problem);
 
-if (!isServerless) {
-  const explicitPort = parseInt(process.env.PAGE2AI_BRIDGE_PORT ?? '', 10);
+if (bridgeSettings?.off) {
+  // P2A-087: without this, every local server took a port of 3025-3032 whether or not its client would ever
+  // use the bridge. Off means no listener on any port; the agent's results say why there is no bridge.
+  const keySet = parseBridgeKeys(process.env[BRIDGE_KEY_ENV]).keys.length > 0;
+  log(`bridge off (${BRIDGE_SWITCH_ENV}=off): this server opens no port, so the Page2AI extension cannot reach it ` +
+    `and the server fetches every page itself${keySet ? `; ${BRIDGE_KEY_ENV} is set and not used` : ''}`);
+  setBridge(null, BRIDGE_OFF_REASON);
+} else if (bridgeSettings) {
+  const explicitPort = bridgeSettings.port;
   // An unpacked or self-built Chrome extension has its own ID: list its exact
   // origin(s), comma-separated, e.g. PAGE2AI_BRIDGE_ORIGINS=chrome-extension://<id>.
   const extraOrigins = (process.env.PAGE2AI_BRIDGE_ORIGINS ?? '')
@@ -132,7 +144,7 @@ if (!isServerless) {
   const makeBridge = (port: number): BridgeServer =>
     new BridgeServer({ port, serverVersion: SERVER_VERSION, log, extraOrigins, keys });
 
-  if (explicitPort) {
+  if (explicitPort !== null) {
     // User pinned a specific port — use it or fail.
     bridge = makeBridge(explicitPort);
     setBridge(bridge);

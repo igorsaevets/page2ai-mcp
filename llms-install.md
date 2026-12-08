@@ -111,6 +111,7 @@ With 1.6.0 present, ask the user to:
 - Install is fully reversible: the mirror command is `claude mcp remove page2ai` /
   `codex mcp remove page2ai` / `agy mcp remove page2ai`, or deleting the JSON entry.
 - The only environment variable you should ever set for this server is `PAGE2AI_BRIDGE_KEY` (optional, above). It also honours `PAGE2AI_BRIDGE_PORT` and `PAGE2AI_BRIDGE_ORIGINS` for unpacked builds and tests — never set those for a user, and never add any secret to its config.
+- `PAGE2AI_BRIDGE=off` (0.12.0 and later) keeps the server off every port: no Agent Bridge, every page fetched by the server itself. Set it only when the user says they will not use the bridge; left unset, a server without a key is what lets the extension's popup tell the user that the server has no key.
 - Source: https://github.com/igorsaevets/page2ai-mcp · npm: `page2ai-mcp` (wrapper)
   around [`@page2ai/mcp`](https://www.npmjs.com/package/@page2ai/mcp). Releases are
   published from GitHub Actions with npm provenance; verify with `npm audit signatures`.

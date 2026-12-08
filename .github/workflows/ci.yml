@@ -73,6 +73,11 @@ jobs:
         # holding port 3025 against the client's next instance (fixed in 0.5.3).
         run: node scripts/stdin-exit.mjs dist/index.js
 
+      - name: The built server opens no port with PAGE2AI_BRIDGE=off
+        # Until 0.11.1 every local server opened an Agent Bridge listener, key or no key, and
+        # PAGE2AI_BRIDGE_PORT only moved it (P2A-087). A control arm proves the probe sees a listener.
+        run: node scripts/bridge-off.mjs dist/index.js
+
       - name: The built server answers --version with its package version
         # The one way to see which server a name-only npx install runs (T180).
         run: test "$(timeout 10 node dist/index.js --version < /dev/null)" = "$(node -p "require('./package.json').version")"
