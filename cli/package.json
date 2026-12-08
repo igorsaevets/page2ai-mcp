@@ -16,7 +16,7 @@
     "node": ">=20.18.1"
   },
   "dependencies": {
-    "@page2ai/core": "^0.4.37"
+    "@page2ai/core": "^0.5.1"
   },
   "publishConfig": {
     "access": "public"
