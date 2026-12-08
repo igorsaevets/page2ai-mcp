@@ -11,6 +11,7 @@ vi.mock('@page2ai/core', async (importOriginal) => ({
 import { FetchProtectionError, SsrfBlockedError, detectSignInWall, htmlToMarkdown } from '@page2ai/core';
 import { DEFAULT_MAX_LENGTH, cutAt, forgetKeptPages, sectionList, sectionsOf, tableHeaderAt } from '../src/tools/paging.js';
 import { LOCAL_SERVE, handlePageToMarkdown, setBridge } from '../src/tools/page-to-markdown.js';
+import { BRIDGE_OFF_REASON } from '../src/bridge/settings.js';
 
 type Result = Awaited<ReturnType<typeof handlePageToMarkdown>>;
 const texts = (r: Result): string[] => r.content.map((c) => ('text' in c ? c.text : ''));
@@ -336,6 +337,17 @@ describe('page_to_markdown says what to do next', () => {
     expect(texts(await handlePageToMarkdown({ url }, LOCAL_SERVE))[0]).not.toContain('PAGE2AI_BRIDGE_KEY');
     setBridge(null, 'port 3025 is held by another program, most likely another Page2AI server');
     expect(texts(await handlePageToMarkdown({ url }, LOCAL_SERVE))[0]).toContain('Agent Bridge is not available to this server: port 3025 is held');
+  });
+
+  // P2A-087 (0.12.0): with PAGE2AI_BRIDGE=off the server has no bridge by its user's choice; the result says that,
+  // and sends nobody to the extension's key.
+  it('names the switch, and no key step, when the bridge is turned off', async () => {
+    failWith(new FetchProtectionError('HTTP 403 Forbidden, content-type=text/html', url));
+    setBridge(null, BRIDGE_OFF_REASON);
+    const text = texts(await handlePageToMarkdown({ url }, LOCAL_SERVE))[0]!;
+    expect(text).toContain("Agent Bridge is not available to this server: it is turned off in this server's settings (PAGE2AI_BRIDGE=off).");
+    expect(text).not.toContain('PAGE2AI_BRIDGE_KEY');
+    expect(text).not.toContain('with Agent Bridge on in the Page2AI browser extension');
   });
 
   it.each([

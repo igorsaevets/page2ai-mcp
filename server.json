@@ -8,12 +8,12 @@
     "source": "github"
   },
   "websiteUrl": "https://igorsaevets.github.io/page2ai-docs/mcp/",
-  "version": "0.11.1",
+  "version": "0.12.0",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "@page2ai/mcp",
-      "version": "0.11.1",
+      "version": "0.12.0",
       "transport": {
         "type": "stdio"
       },
@@ -23,6 +23,12 @@
           "description": "Optional. The key the Page2AI browser extension (1.6.0 or later) shows in its popup under Agent Bridge. With it, pages open in the user's own browser with its cookies; without it, the server fetches pages itself. Several keys: comma-separated.",
           "isRequired": false,
           "isSecret": true
+        },
+        {
+          "name": "PAGE2AI_BRIDGE",
+          "description": "Optional. off (or 0, false, no): the server opens no Agent Bridge port at all and fetches every page itself. Unset, every running server holds one port of 127.0.0.1:3025-3032, key or no key, so the extension's popup can say a server has no key.",
+          "isRequired": false,
+          "isSecret": false
         }
       ]
     }

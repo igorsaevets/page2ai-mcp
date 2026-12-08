@@ -5,6 +5,30 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html); while the
 major version is `0`, a minor bump may carry breaking changes.
 
+## 0.12.0 - 2026-12-08
+
+### Added
+
+- **`PAGE2AI_BRIDGE=off` keeps a local server off every port (P2A-087).** Until 0.11.1 every local server opened an
+  Agent Bridge listener on 127.0.0.1, key or no key, and nothing turned it off: `PAGE2AI_BRIDGE_PORT` only moved it.
+  Each running server (every Claude Code session, Claude Desktop, Cursor, a `claude -p` job) held one port of
+  3025–3032, the extension with Agent Bridge on connected to each one and was refused by those without a key, and a
+  ninth server got no bridge, even one with a key. With `PAGE2AI_BRIDGE=off` (or `0`, `false`, `no`) the server opens
+  no port, logs `bridge off (PAGE2AI_BRIDGE=off)` (and that a `PAGE2AI_BRIDGE_KEY` set beside it is not used), and a
+  result that lists what else the server can do says «Agent Bridge is not available to this server: it is turned off
+  in this server's settings (PAGE2AI_BRIDGE=off).» Unset, nothing changes: a server without a key still listens, so
+  the extension's popup can say «the server has no key» and the agent's result that the browser tried to connect.
+
+### Changed
+
+- `PAGE2AI_BRIDGE_PORT` takes a port number (1–65535) only. Until 0.11.1 `3040abc` was read as 3040, and `0` or `off`
+  meant the first free port of 3025–3032 without a word; a value that is not a port number is now ignored with a log
+  line naming `PAGE2AI_BRIDGE=off`. A value either variable does not understand is logged by the variable's name,
+  never by its value: the value most often pasted into the wrong variable is the bridge key.
+- CI starts the built server with `PAGE2AI_BRIDGE=off` and checks that nothing listens (`scripts/bridge-off.mjs`; a
+  control arm proves the probe sees a listener). The same check fails on 0.11.1.
+- The Claude Code plugin runs `page2ai-mcp@0.12.0`; `server.json` lists `PAGE2AI_BRIDGE` beside `PAGE2AI_BRIDGE_KEY`.
+
 ## 0.11.1 - 2026-12-07
 
 ### Added
