@@ -9,8 +9,11 @@
 // - OpenAI, "IP egress ranges": ChatGPT integrations (plugins, connectors, GPT Actions) call from the
 //   ranges in https://openai.com/chatgpt-connectors.json, which "can change as OpenAI infrastructure
 //   changes" (https://developers.openai.com/api/docs/guides/ip-addresses).
-// - Anthropic, "IP addresses", section "Outbound IP addresses" ("when making MCP tool calls to
-//   external servers"): https://platform.claude.com/docs/en/api/ip-addresses
+// - Anthropic, "IP addresses", section "Outbound IP addresses" (read 2026-12-12: "Anthropic sends
+//   requests to your systems from these fixed IP addresses (for example, tool calls to your MCP
+//   server)"): https://platform.claude.com/docs/en/api/ip-addresses. The section ends at the next
+//   level-2 heading ("Inbound IP addresses" are the API's own addresses, not callers). Its ranges were
+//   inline code when read on 2026-12-07 and a fenced code block on 2026-12-12, so both are read.
 // - Google, Connected Apps MCP server guide, "Appendix: Infrastructure and network allowlisting": the
 //   outbound CIDR blocks "applicable Google products" (Gemini's apps) reach MCP servers from:
 //   https://developers.google.com/connected-apps/mcp/server-optimization (no machine-readable list;
@@ -47,8 +50,12 @@ const openai = JSON.parse(await get(OPENAI_URL));
 const openaiRanges = openai.prefixes.map((p) => p.ipv4Prefix ?? p.ipv6Prefix).filter(Boolean);
 
 const anthropicPage = await get(ANTHROPIC_URL);
-const outbound = anthropicPage.split(/^## Outbound IP addresses/m)[1]?.split(/^### Phased out/m)[0] ?? '';
-const anthropicRanges = [...outbound.matchAll(/`([0-9a-f.:]+\/\d{1,3})`/gi)].map((m) => m[1]);
+const outbound = anthropicPage.split(/^## Outbound IP addresses[ \t]*$/m)[1]?.split(/^(?:## |### Phased[- ]out)/m)[0] ?? '';
+const outboundCode = [
+  ...[...outbound.matchAll(/^```[^\n]*\n([\s\S]*?)^```/gm)].map((m) => m[1]),
+  ...[...outbound.matchAll(/`([^`\n]+)`/g)].map((m) => m[1]),
+].join('\n');
+const anthropicRanges = [...new Set(outboundCode.split(/\s+/).filter((t) => /^[0-9a-f.:]+\/\d{1,3}$/i.test(t)))];
 
 // The section runs from its heading (data-text holds the English title) to the next heading or the end of
 // the article body.
