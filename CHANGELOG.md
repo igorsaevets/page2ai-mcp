@@ -5,6 +5,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html); while the
 major version is `0`, a minor bump may carry breaking changes.
 
+## 0.13.1 - 2026-12-12
+
+### Fixed
+
+- **A page whose `<base href>` names another address is no longer reported as redirected (P2A-105).** The tool
+  compares the address core gives as `baseUrl` with the one asked for and says «The page redirected to …» when they
+  differ. `@page2ai/core` 0.5.3 and earlier returned the page's `<base href>` there, and wrote it as the frontmatter
+  `source`, so a page served in place came back with its site's home page as `source` and a redirect note: measured on
+  7 of 236 pages agents opened (core 0.5.4's A/B). Core 0.5.4 returns the address the fetch ended on, as a browser keeps
+  `document.URL` apart from the base; links still resolve against the `<base href>`. This release requires core
+  `^0.5.4` (the server and the `page2ai` CLI), and its test runs core's own conversion of a synthetic page with a
+  `<base href>`: no redirect note and `source` = the address asked for, and a real redirect still named.
+
 ## 0.13.0 - 2026-12-08
 
 ### Added
