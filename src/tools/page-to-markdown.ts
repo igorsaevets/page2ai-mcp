@@ -435,7 +435,9 @@ export const handlePageToMarkdown = async (
         ? '`pages` applies to PDFs only, and this address served a web page, so it was not used.'
         : `\`pages\` was not used: this server reads no PDFs (${serve.pdf?.why ?? 'PDF reading is off'}).`);
     }
-    // core's baseUrl is the address the fetch ended on (or a <base href> the page names).
+    // core's baseUrl is the address the fetch ended on. Core 0.5.3 and earlier gave the page's <base href> there
+    // instead, which this check took for a redirect that never happened (P2A-105); 0.5.4 keeps the two apart, as a
+    // browser does (document.URL against document.baseURI), so the range is ^0.5.4.
     // A redirect is always reported: the agent needs to know which page it got, whether or
     // not the landing is a sign-in page (the bridge path has done this since 0.5.3).
     // core 0.4.35 marks a sign-in wall itself (`signIn`, P2A-115): a redirect to a sign-in address, a
