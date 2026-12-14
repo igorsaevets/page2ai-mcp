@@ -268,54 +268,152 @@ export interface RankedSection extends Section {
   text: string;
 }
 
+/** A matching section that did not fit whole, and the part of it that came back: characters start-end of the page. */
+export interface CutSection extends Section {
+  start: number;
+  end: number;
+}
+
+/** The matching sections a query result leaves out that its note lists, best first. */
+const LEFT_LISTED = 10;
+/** Between two returned sections, which `body` joins with a blank line. */
+const JOIN = '\n\n';
+
+// A line that opens a block of its own: a heading, a table row, a list item, a quote, a code fence.
+const BLOCK_LINE = /^ {0,3}(?:#{1,6}[ \t]|\||[-*+][ \t]|\d{1,9}[.)][ \t]|>|`{3,}|~{3,})/;
+// The title line of a record in a list of records: a heading or a table row; and the break between two records.
+const RECORD_LINE = /^ {0,3}(?:#{1,6}[ \t]|\|)/;
+const THEMATIC_BREAK = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
+// A table's separator row: it belongs to the header row above it, and a part never starts at it (a page of court decisions, T391:
+// a part that started there showed `| --- | --- |` without the row it separates).
+const TABLE_SEPARATOR = /^ {0,3}\|[ \t:|-]*-[ \t:|-]*$/;
+
+// The places in text[from, to) a part may start, in page order, each with the text BM25 ranks it by: a heading, a
+// table row, a list item, a quote, a paragraph, a code block. A line that is none of these joins the block above
+// it (a paragraph's second line, measured on a page of court decisions, T391), as a code block's lines join the line that opens
+// it (linesOf's `free`), so no part starts inside a paragraph or a code block.
+const unitsOf = (text: string, from: number, to: number): { at: number; text: string }[] => {
+  const units: { at: number; text: string }[] = [];
+  for (const line of linesOf(text, to - 1)) {
+    if (line.at < from || line.text.trim() === '') continue;
+    const opens = units.length === 0 || line.afterBlank || BLOCK_LINE.test(line.text);
+    if (line.free && opens && !TABLE_SEPARATOR.test(line.text)) {
+      units.push({ at: line.at, text: line.text });
+    } else if (units.length > 0) {
+      units[units.length - 1]!.text += '\n' + line.text;
+    }
+  }
+  return units;
+};
+
+// The part of the section text[from, to) that best matches `query`, in at most `room` characters (P2A-110). It
+// starts at the block BM25 ranks first among the section's blocks, so a list item or a table row deep in a long
+// section comes back, and a table row gets its table's header back. A match in the first half of the room keeps
+// the section's heading: the part starts there. When the rest of the section is shorter than the room, the part
+// starts earlier: the text before the match fills the room up to the section's end.
+const bestPart = (
+  text: string,
+  from: number,
+  to: number,
+  query: string,
+  room: number,
+): { start: number; end: number; text: string } => {
+  const units = unitsOf(text, from, to);
+  const ranked = bm25(query, units.map((u) => u.text));
+  const best = ranked.length > 0 ? ranked[0]!.index : -1;
+  let start = best >= 0 ? units[best]!.at : from;
+  // A paragraph of a record (a decision's holding under its title row, a page of court decisions, T391): the part starts at the
+  // record's title line, or after the break above the record, when that is in the first half of the room.
+  if (best > 0 && !BLOCK_LINE.test(units[best]!.text)) {
+    for (let i = best - 1; i >= 0 && start - units[i]!.at <= room / 2; i--) {
+      if (THEMATIC_BREAK.test(units[i]!.text)) {
+        start = units[i + 1]!.at;
+        break;
+      }
+      if (RECORD_LINE.test(units[i]!.text)) {
+        start = units[i]!.at;
+        break;
+      }
+    }
+  }
+  if (start - from <= room / 2) {
+    start = from;
+  } else if (to - start < room) {
+    for (const u of units) {
+      if (u.at >= start) break;
+      if ((tableHeaderAt(text, u.at)?.length ?? 0) + (to - u.at) <= room) {
+        start = u.at;
+        break;
+      }
+    }
+  }
+  const header = tableHeaderAt(text, start);
+  const head = header !== null && header.length <= room / 2 ? header : '';
+  const end = to - start <= room - head.length ? to : cutAt(text, start, room - head.length);
+  return { start, end, text: head + text.slice(start, end) };
+};
+
+const listed = (s: Section): string =>
+  `- ${s.at} (${s.length}): ${s.level > 0 ? `${'#'.repeat(s.level)} ` : ''}${shortTitle(s.title)}`;
+
 /**
  * Sections of `text` ranked by BM25 relevance to `query`, fitted into
  * `maxLength` characters. Returns them in page order (the agent reads top
- * to bottom), with a summary note.
+ * to bottom), joined as `body`, with a summary note.
  *
  * For scoring, each section is the text between its heading and the NEXT
  * heading at any level — not the hierarchical span `sectionsOf` computes.
  * A parent heading scored on its children's text would return the whole
  * subtree and defeat the point of filtering.
+ *
+ * `body` is never longer than `maxLength` (P2A-110: up to 0.13.1 the best-ranked
+ * section came back whole, whatever its length). A section that does not fit whole
+ * comes back as its best-matching part (`cut`): the best-ranked one always, a later
+ * one while a quarter of `maxLength` is left; the others that do not fit are listed
+ * in the note (`left`), with the offsets to read them without `query`.
  */
 export const querySections = (
   text: string,
   query: string,
   maxLength: number,
-): { sections: RankedSection[]; totalSections: number; note: string } | null => {
+): {
+  sections: RankedSection[];
+  body: string;
+  totalSections: number;
+  cut: CutSection[];
+  left: Section[];
+  note: string;
+} | null => {
   const allSections = sectionsOf(text);
   if (allSections.length === 0) return null;
 
-  // Build flat section bodies: each section's text runs from its heading
-  // to the next heading (any level), not to the next same-level heading.
-  interface FlatSection { section: Section; body: string; ownLength: number }
-  const docs: FlatSection[] = [];
+  // Flat sections: each runs from its heading to the next heading (any level), not to the next same-level
+  // heading; `at` and `length` are that span, so the offsets a note lists read exactly that text.
+  const docs: { section: Section; body: string }[] = [];
 
-  // Preamble: text before the first heading (frontmatter excluded).
+  // Preamble: the text before the first heading, without the frontmatter and the blank lines around it.
   const firstAt = allSections[0]!.at;
   if (firstAt > 0) {
-    let preamble = text.slice(0, firstAt);
-    if (preamble.startsWith('---\n')) {
-      const end = preamble.indexOf('\n---', 4);
-      if (end >= 0) preamble = preamble.slice(end + 4).trimStart();
+    let from = 0;
+    if (text.startsWith('---\n')) {
+      const end = text.indexOf('\n---', 4);
+      if (end >= 0 && end < firstAt) from = end + 4;
     }
-    if (preamble.trim().length > 0) {
-      docs.push({
-        section: { level: 0, title: '(preamble)', at: 0, length: firstAt },
-        body: preamble.trim(),
-        ownLength: preamble.trim().length,
-      });
+    let to = firstAt;
+    while (from < to && /\s/.test(text[from]!)) from++;
+    while (to > from && /\s/.test(text[to - 1]!)) to--;
+    if (to > from) {
+      docs.push({ section: { level: 0, title: '(preamble)', at: from, length: to - from }, body: text.slice(from, to) });
     }
   }
 
-  // Sort all sections by their position so we can find the next heading.
   const sorted = [...allSections].sort((a, b) => a.at - b.at);
   for (let i = 0; i < sorted.length; i++) {
     const s = sorted[i]!;
     const nextAt = i + 1 < sorted.length ? sorted[i + 1]!.at : text.length;
     const body = text.slice(s.at, nextAt);
     if (body.trim().length === 0) continue;
-    docs.push({ section: s, body, ownLength: nextAt - s.at });
+    docs.push({ section: { ...s, length: nextAt - s.at }, body });
   }
 
   if (docs.length === 0) return null;
@@ -323,25 +421,56 @@ export const querySections = (
   const scored = bm25(query, docs.map((d) => d.body));
   if (scored.length === 0) return null;
 
-  // Collect top-scoring sections that fit in maxLength, in page order.
+  // Best-ranked first: a section that fits in the room left comes back whole; one that does not, as its
+  // best-matching part: the first one always, a later one while a quarter of maxLength is left (MIN_MAX_LENGTH at
+  // least; T391: smaller parts of weaker matches were noise on code.claude.com/docs/en/mcp). The rest are listed.
+  const partRoom = Math.max(MIN_MAX_LENGTH, maxLength / 4);
   const picked: RankedSection[] = [];
-  let usedChars = 0;
-
+  const cut: CutSection[] = [];
+  const left: Section[] = [];
+  let used = 0;
   for (const { index, score } of scored) {
-    const doc = docs[index]!;
-    if (usedChars + doc.ownLength > maxLength && picked.length > 0) continue;
-    picked.push({ ...doc.section, score, text: doc.body });
-    usedChars += doc.ownLength;
-    if (usedChars >= maxLength) break;
+    const { section, body } = docs[index]!;
+    const join = picked.length > 0 ? JOIN.length : 0;
+    const room = maxLength - used - join;
+    if (body.length <= room) {
+      picked.push({ ...section, score, text: body });
+      used += join + body.length;
+    } else if (picked.length === 0 || room >= partRoom) {
+      const part = bestPart(text, section.at, section.at + section.length, query, room);
+      picked.push({ ...section, score, text: part.text });
+      cut.push({ ...section, start: part.start, end: part.end });
+      used += join + part.text.length;
+    } else {
+      left.push(section);
+    }
   }
 
   // Sort by page position so the agent reads in order.
   picked.sort((a, b) => a.at - b.at);
 
-  const note =
-    `Showing ${picked.length} of ${allSections.length} sections matching "${query}" ` +
-    `(${usedChars.toLocaleString('en')} characters). ` +
-    'Without `query`, the whole page comes back.';
+  const again = 'call page_to_markdown again with the same arguments, but without query and with';
+  const lines = [
+    `Showing ${picked.length} of ${scored.length} sections matching "${query}" ` +
+    `(${used.toLocaleString('en')} characters). Without \`query\`, the whole page comes back.` +
+    cut.map((c) =>
+      ` Section "${shortTitle(c.title)}" at start_index ${c.at} (${c.length} characters) does not fit in ` +
+      `max_length, so this is its part at characters ${c.start}-${c.end}, where the query matches best.` +
+      (c.end < text.length ? ` To read on, ${again} start_index ${c.end}.` : '')).join(''),
+  ];
+  if (left.length > 0) {
+    lines.push('Other matching sections, best first, as start_index (length): heading');
+    lines.push(...left.slice(0, LEFT_LISTED).map(listed));
+    if (left.length > LEFT_LISTED) lines.push(`- … and ${left.length - LEFT_LISTED} more.`);
+    lines.push(`To read one, ${again} its start_index, and its length as max_length.`);
+  }
 
-  return { sections: picked, totalSections: allSections.length, note };
+  return {
+    sections: picked,
+    body: picked.map((s) => s.text).join(JOIN),
+    totalSections: allSections.length,
+    cut,
+    left,
+    note: lines.join('\n'),
+  };
 };
