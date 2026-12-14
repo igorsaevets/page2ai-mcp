@@ -4,6 +4,8 @@
 // endpoint inherits the same SSRF guard, 10MB size cap, timeout enforcement
 // and error mapping as the local stdio server — one source of truth.
 import { createMcpHandler } from 'mcp-handler';
+import { DEFAULT_UA, getFetchLogSink } from '@page2ai/core';
+import { NO_BODY_MARKER } from '@page2ai/mcp/dist/tools/next-steps.js';
 // The hosted definition is the contract the ChatGPT plugin was reviewed with (a URL only,
 // no Agent Bridge); the local server's own definition also takes `html` and names the bridge.
 // Since @page2ai/mcp 0.11.0 the published copy carries the two changes the Claude directory's connector review
@@ -115,6 +117,36 @@ export function oneTextBlock<R extends { content: ContentBlock[] }>(result: R): 
   return { ...result, content } as R;
 }
 
+// A page answered without its text, which core does not log as not read (T392): the conversion came out empty
+// (NO_BODY_MARKER in the body; core has already logged a sign-in wall it recognised), or the shared handler
+// caught a failure it did not expect («Unexpected error:», a bug of ours or of the converter: its text is not
+// kept, only the host). The line goes to core's fetch-log sink with the host name alone: on the container
+// (server.mts) that is the "not-read" line, which also drops a second line for a call core has logged; on
+// Vercel no sink is set and nothing is written. lib/log-safe.mts lists these two reasons.
+const CORE_VERSION = /^page2ai-core\/(\S+)/.exec(DEFAULT_UA)?.[1] ?? 'unknown';
+function logNotReadByHandler(url: string, result: { isError?: boolean; content: ContentBlock[] }, startedMs: number): void {
+  const sink = getFetchLogSink();
+  if (!sink) return;
+  const first = result.content.find((b): b is TextBlock => b.type === 'text' && typeof b.text === 'string');
+  const reason = result.isError
+    ? first?.text.startsWith('Unexpected error:') ? 'unexpected' : undefined
+    : first?.text.includes(NO_BODY_MARKER) ? 'no-text' : undefined;
+  if (!reason) return;
+  let site: string;
+  try { site = new URL(url).hostname; } catch { return; }
+  sink({
+    time: new Date().toISOString(),
+    kind: 'failed',
+    url: site,
+    site,
+    reason,
+    message: reason,
+    elapsed_ms: Math.round(performance.now() - startedMs),
+    user_agent: DEFAULT_UA,
+    core: CORE_VERSION,
+  });
+}
+
 // `handle` is the shared handler; a test passes one that converts HTML it holds, so no page is fetched.
 export async function handleHosted(args: unknown, handle: typeof handlePageToMarkdown = handlePageToMarkdown) {
   // Parsed against the hosted contract, so nothing outside it (an `html`) reaches the
@@ -124,11 +156,15 @@ export async function handleHosted(args: unknown, handle: typeof handlePageToMar
     const msg = parsed.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`).join('; ');
     return { isError: true, content: [{ type: 'text' as const, text: `Invalid input: ${msg}` }] };
   }
+  const started = performance.now();
   if (parsed.data.timeout_ms <= HOSTED_MAX_TIMEOUT_MS) {
-    return oneTextBlock(await handle(parsed.data));
+    const result = await handle(parsed.data);
+    logNotReadByHandler(parsed.data.url, result, started);
+    return oneTextBlock(result);
   }
   const requested = parsed.data.timeout_ms;
   const result = await handle({ ...parsed.data, timeout_ms: HOSTED_MAX_TIMEOUT_MS });
+  logNotReadByHandler(parsed.data.url, result, started);
   const first = result.content[0];
   if (result.isError && first?.type === 'text' && first.text.startsWith('Fetch timed out after')) {
     const note =

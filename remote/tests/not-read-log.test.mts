@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { readFileSync } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -47,10 +48,10 @@ test('server.mts: a page not read is logged with its host name only; blocked add
   const listening = lines().find((l) => l.event === 'listening');
   assert.match(String(listening?.ua), /^page2ai-core\/\d+\.\d+\.\d+ \(\+https:\/\/page2ai\.net\/fetcher\/\)$/);
 
-  const call = async (id: number, url: string): Promise<string> => {
+  const call = async (id: number, url: string, extra: Record<string, string> = {}): Promise<string> => {
     const res = await fetch(`http://127.0.0.1:${port}/api/mcp`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...extra },
       body: JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'page_to_markdown', arguments: { url } } }),
     });
     return res.text();
@@ -61,15 +62,23 @@ test('server.mts: a page not read is logged with its host name only; blocked add
   assert.match(answer, /"isError":\s*true/);
   // An address our own policy refuses (loopback): no "not-read" line for it.
   await call(2, 'http://127.0.0.1:9/internal-t340');
+  // T392: a call from an AI platform's published range (X-Real-IP, as Caddy sets it): its not-read line names the
+  // platform; the first call, from no platform, has no `pf`.
+  const ranges = JSON.parse(readFileSync(fileURLToPath(new URL('../lib/platform-ranges.json', import.meta.url)), 'utf8')) as { anthropic: string[] };
+  const anthropicAddress = ranges.anthropic[0].split('/')[0];
+  await call(3, 'http://page2ai-log-test-pf.invalid/', { 'x-real-ip': anthropicAddress });
 
   // The request lines are written on 'close' (setImmediate): wait for the second one.
   const deadline = Date.now() + 10_000;
-  while (Date.now() < deadline && lines().filter((l) => l.p === '/api/mcp').length < 2) {
+  while (Date.now() < deadline && lines().filter((l) => l.p === '/api/mcp').length < 3) {
     await new Promise((r) => setTimeout(r, 50));
   }
   const notRead = lines().filter((l) => l.event === 'not-read');
-  assert.equal(notRead.length, 1, `one not-read line, got ${notRead.length}: ${JSON.stringify(notRead)}`);
-  const [entry] = notRead;
+  assert.equal(notRead.length, 2, `two not-read lines, got ${notRead.length}: ${JSON.stringify(notRead)}`);
+  const entry: Record<string, unknown> = notRead.find((l) => l.site === 'page2ai-log-test.invalid') ?? {};
+  assert.equal(entry.pf, undefined, 'a call from no platform names none');
+  const fromPlatform = notRead.find((l) => l.site === 'page2ai-log-test-pf.invalid');
+  assert.equal(fromPlatform?.pf, 'anthropic', `the platform's call is marked: ${JSON.stringify(fromPlatform)}`);
   assert.equal(entry.kind, 'failed');
   assert.equal(entry.site, 'page2ai-log-test.invalid');
   assert.equal(entry.url, 'page2ai-log-test.invalid', 'the URL is cut to its host');

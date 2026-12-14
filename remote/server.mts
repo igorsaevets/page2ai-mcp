@@ -5,14 +5,17 @@
 //   public/       the static pages; /.well-known/openai-apps-challenge as text/plain, no-store
 //   hosted/       this host's own static files, served over public/ (Vercel serves public/ only)
 // Limits: a 1 MB request body; per-client and global rate limits, and a cap on conversions running at
-// once (lib/limits.mts); a client that goes away stops its page fetch (runWithFetchSignal). On SIGTERM it
+// once (lib/limits.mts), with a bounded wait for a free slot; a client that goes away stops its wait or its
+// page fetch (runWithFetchSignal). On SIGTERM it
 // stops accepting, lets running requests finish for up to 25 s, and exits. One log line per request on
 // stdout with the target's hostname only: no full URLs, no page content, no client address. One more
 // line (event "not-read") for each page the server could not read, refused by the site's robots.txt or
-// failed, again with host names only: core's hostOnlyEntry; privacy.html says what these lines hold, and
+// failed (with api/mcp.ts: a page that came out without text, a failure of our own code), again with host names
+// only and the AI platform the call came from: core's hostOnlyEntry; privacy.html says what these lines hold, and
 // tests/log-keys-policy.test.mts fails on a field it does not name. Error text on stderr has every web
 // address cut to its host first (lib/log-safe.mts).
 // Node 24 runs this TypeScript as is (type stripping): node server.mts
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHmac, randomBytes } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -31,7 +34,7 @@ import {
 } from '@page2ai/core';
 import { handlePageToMarkdown } from '@page2ai/mcp/dist/tools/page-to-markdown.js';
 import { CORS_HEADERS, SITE_ORIGIN, handleMcp, handleOptions, limitAnswer, type LimitRefusal } from './api/mcp.ts';
-import { withoutUrls } from './lib/log-safe.mts';
+import { keepNotRead, withoutUrls, type CallScope } from './lib/log-safe.mts';
 import { directoryFor, loadSigner } from './lib/web-bot-auth.mts';
 import { ClientResolver, ConcurrencyGate, RateLimiter, type Client, type RateRefusal } from './lib/limits.mts';
 
@@ -56,6 +59,10 @@ const CONFIG = {
   ipv6Prefix: intEnv('PAGE2AI_RATE_IPV6_PREFIX', 64, 1),
   maxConcurrent: intEnv('PAGE2AI_MAX_CONCURRENT', 4, 1),
   perClient: intEnv('PAGE2AI_MAX_CONCURRENT_PER_CLIENT', 2, 1),
+  // How long a conversion waits for a free slot before it is refused as busy, and how many may wait at once
+  // (T392). 0 restores the immediate refusal.
+  slotWaitMs: intEnv('PAGE2AI_SLOT_WAIT_MS', 15_000, 0),
+  maxWaiting: intEnv('PAGE2AI_MAX_WAITING', 16, 0),
   graceMs: intEnv('PAGE2AI_SHUTDOWN_GRACE_MS', 25_000, 0),
 };
 
@@ -112,7 +119,9 @@ const clients = new ClientResolver(
   CONFIG.ipv6Prefix,
 );
 const limiter = new RateLimiter({ perIp: CONFIG.perIp, perPlatformIp: CONFIG.perPlatformIp, global: CONFIG.global });
-const gate = new ConcurrencyGate(CONFIG.maxConcurrent, CONFIG.perClient);
+const gate = new ConcurrencyGate(CONFIG.maxConcurrent, CONFIG.perClient, CONFIG.maxWaiting);
+// The tool call a page fetch belongs to, for the "not-read" line its fetch writes (keepNotRead, lib/log-safe.mts).
+const callScope = new AsyncLocalStorage<CallScope>();
 
 // A per-process tag of the client, so one client's requests can be told apart in the log without the
 // log holding its address. The key changes on every start.
@@ -140,8 +149,8 @@ const BUSY: LimitRefusal = {
   status: 503,
   code: -32000,
   message: 'Page2AI is busy: calls are accepted again within a few seconds.',
-  toolText: 'Page2AI is busy: the hosted endpoint is converting as many pages as it allows at once. ' +
-    'It accepts calls again within a few seconds.',
+  toolText: 'Page2AI is busy: the hosted endpoint is converting as many pages as it allows at once, and no ' +
+    'conversion slot came free in time for this call. It accepts calls again within a few seconds.',
 };
 const rateLimited = (why: RateRefusal, seconds: number): LimitRefusal => ({
   status: 429,
@@ -320,16 +329,7 @@ const handleApi = async (req: IncomingMessage, res: ServerResponse, entry: Recor
 
   // Every accepted request is parsed, whatever its size: the conversion gate must see each tools/call.
   const info = noteRpc(body ? rpcInfo(body) : { toolCall: false } as RpcInfo);
-  let release: (() => void) | null = null;
-  if (info.toolCall) {
-    release = gate.acquire(client);
-    if (!release) {
-      entry.note = 'busy';
-      refuse(BUSY, '5');
-      return;
-    }
-  }
-
+  // Set before the gate: a client that goes away while its call waits for a slot leaves the queue.
   const abort = new AbortController();
   res.on('close', () => {
     if (!res.writableFinished) {
@@ -337,6 +337,26 @@ const handleApi = async (req: IncomingMessage, res: ServerResponse, entry: Recor
       abort.abort();
     }
   });
+  let release: (() => void) | null = null;
+  if (info.toolCall) {
+    release = gate.acquire(client);
+    if (!release) {
+      // No free slot on arrival: the call waits (T392); `wait` is how long, in ms.
+      const asked = performance.now();
+      release = await gate.wait(client, CONFIG.slotWaitMs, abort.signal);
+      entry.wait = Math.round(performance.now() - asked);
+      if (abort.signal.aborted) {
+        release?.();
+        return;
+      }
+      if (!release) {
+        entry.note = 'busy';
+        refuse(BUSY, '5');
+        return;
+      }
+    }
+  }
+
   const headers = new Headers();
   for (const [key, value] of Object.entries(req.headers)) {
     if (typeof value === 'string') headers.set(key, value);
@@ -348,9 +368,13 @@ const handleApi = async (req: IncomingMessage, res: ServerResponse, entry: Recor
     body: method === 'POST' && body ? new Uint8Array(body) : undefined,
     signal: abort.signal,
   });
+  // The handler may run the tool while its answer streams, so the scope covers both steps.
+  const scope: CallScope = { pf: client.platform ?? undefined, logged: false };
   try {
-    const response = await runWithFetchSignal(abort.signal, () => handleMcp(request));
-    await runWithFetchSignal(abort.signal, () => pipeResponse(response, res, method));
+    await callScope.run(scope, async () => {
+      const response = await runWithFetchSignal(abort.signal, () => handleMcp(request));
+      await runWithFetchSignal(abort.signal, () => pipeResponse(response, res, method));
+    });
   } finally {
     release?.();
   }
@@ -476,11 +500,14 @@ try {
 // --- pages not read: one stdout line each (core 0.4.32+), set after the self-test ---------------------
 // The self-test's probes are refusals by design and are not logged. Our own address policy (reason
 // blocked-address: the SSRF guard and the port rule) is not a site's refusal or failure either: its
-// targets are internal addresses, which stay out of these lines. The Docker log is the only store on the
-// server; the operator copies these lines (host names only, no client tag) to his own computer.
+// targets are internal addresses, which stay out of these lines. api/mcp.ts adds no-text and unexpected
+// (keepNotRead, lib/log-safe.mts). `pf` is the AI platform the call came from, as on the request line (T392:
+// before it, a failing page could not be told from a user's call or our own test). The Docker log is the only
+// store on the server; the operator copies these lines (host names only, no client tag) to his own computer.
 setFetchLogSink((e) => {
-  if (e.reason === 'blocked-address') return;
-  log({ event: 'not-read', ...hostOnlyEntry(e) });
+  const scope = callScope.getStore();
+  if (!keepNotRead(e, scope)) return;
+  log({ event: 'not-read', ...hostOnlyEntry(e), pf: scope?.pf });
 });
 
 server.listen(CONFIG.port, CONFIG.host, () => {
@@ -496,6 +523,7 @@ server.listen(CONFIG.port, CONFIG.host, () => {
     limits: {
       perIp: CONFIG.perIp, perPlatformIp: CONFIG.perPlatformIp, global: CONFIG.global, ipv6Prefix: CONFIG.ipv6Prefix,
       maxConcurrent: CONFIG.maxConcurrent, perClient: CONFIG.perClient, maxBody: CONFIG.maxBody,
+      slotWaitMs: CONFIG.slotWaitMs, maxWaiting: CONFIG.maxWaiting,
     },
     ports: process.env.PAGE2AI_ALLOWED_PORTS ?? 'any',
     extraBlocked: process.env.PAGE2AI_EXTRA_BLOCKED_IPS?.split(',').filter((s) => s.trim()).length ?? 0,
