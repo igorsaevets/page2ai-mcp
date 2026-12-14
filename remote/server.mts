@@ -19,7 +19,16 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import type { AddressInfo } from 'node:net';
 import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_UA, getRequestSigner, hostOnlyEntry, runWithFetchSignal, setFetchLogSink, setRequestSigner } from '@page2ai/core';
+import {
+  DEFAULT_UA,
+  getRequestSigner,
+  getRobotsUnreachablePolicy,
+  hostOnlyEntry,
+  runWithFetchSignal,
+  setFetchLogSink,
+  setRequestSigner,
+  setRobotsUnreachablePolicy,
+} from '@page2ai/core';
 import { handlePageToMarkdown } from '@page2ai/mcp/dist/tools/page-to-markdown.js';
 import { CORS_HEADERS, SITE_ORIGIN, handleMcp, handleOptions, limitAnswer, type LimitRefusal } from './api/mcp.ts';
 import { withoutUrls } from './lib/log-safe.mts';
@@ -354,8 +363,15 @@ const inflight = new Set<ServerResponse>();
 // --- Web Bot Auth (core 0.4.34+; lib/web-bot-auth.mts): with PAGE2AI_WBA_KEY + PAGE2AI_WBA_AGENT, core signs the
 // page and robots.txt requests of every tool call (one core copy: the self-test refuses a second one under
 // @page2ai/mcp, where setRequestSigner would not reach) and this server serves the signed key directory.
+// Where it signs, it also does not request a page whose site's robots.txt cannot be read (429, 5xx, no answer) and
+// has no copy read in the last 30 days (core 0.5.5, RFC 9309 2.3.1.4): Cloudflare's review of the signed-agent
+// submission asked for it, 2026-12-13, and terms.html says so. Unsigned (no key: the Vercel address, a local run),
+// core's default stays: such a file writes no rule.
 const wba = loadSigner(process.env);
-if (wba.signer) setRequestSigner(wba.signer);
+if (wba.signer) {
+  setRequestSigner(wba.signer);
+  setRobotsUnreachablePolicy('refuse');
+}
 const SITE_HOST = new URL(SITE_ORIGIN).host;
 
 const server = createServer((req, res) => {
@@ -475,6 +491,8 @@ server.listen(CONFIG.port, CONFIG.host, () => {
     // Read back from core, the copy the tool's fetch uses: the key core signs with, by its keyid (the public key's
     // thumbprint). The key itself is never printed.
     wba: { state: wba.state, keyid: getRequestSigner()?.keyid, agent: getRequestSigner()?.signatureAgent },
+    // 'refuse' where it signs, 'request' otherwise; read back from core, like the signer.
+    robots_unreachable: getRobotsUnreachablePolicy(),
     limits: {
       perIp: CONFIG.perIp, perPlatformIp: CONFIG.perPlatformIp, global: CONFIG.global, ipv6Prefix: CONFIG.ipv6Prefix,
       maxConcurrent: CONFIG.maxConcurrent, perClient: CONFIG.perClient, maxBody: CONFIG.maxBody,
