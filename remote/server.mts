@@ -9,7 +9,9 @@
 // stops accepting, lets running requests finish for up to 25 s, and exits. One log line per request on
 // stdout with the target's hostname only: no full URLs, no page content, no client address. One more
 // line (event "not-read") for each page the server could not read, refused by the site's robots.txt or
-// failed, again with host names only: core's hostOnlyEntry; privacy.html says what these lines hold.
+// failed, again with host names only: core's hostOnlyEntry; privacy.html says what these lines hold, and
+// tests/log-keys-policy.test.mts fails on a field it does not name. Error text on stderr has every web
+// address cut to its host first (lib/log-safe.mts).
 // Node 24 runs this TypeScript as is (type stripping): node server.mts
 import { createHmac, randomBytes } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
@@ -20,6 +22,7 @@ import { fileURLToPath } from 'node:url';
 import { DEFAULT_UA, getRequestSigner, hostOnlyEntry, runWithFetchSignal, setFetchLogSink, setRequestSigner } from '@page2ai/core';
 import { handlePageToMarkdown } from '@page2ai/mcp/dist/tools/page-to-markdown.js';
 import { CORS_HEADERS, SITE_ORIGIN, handleMcp, handleOptions, limitAnswer, type LimitRefusal } from './api/mcp.ts';
+import { withoutUrls } from './lib/log-safe.mts';
 import { directoryFor, loadSigner } from './lib/web-bot-auth.mts';
 import { ClientResolver, ConcurrencyGate, RateLimiter, type Client, type RateRefusal } from './lib/limits.mts';
 
@@ -386,7 +389,7 @@ const server = createServer((req, res) => {
     : Promise.resolve(serveStatic(req, res, path) || sendText(res, 404, 'Not found\n'));
   work.catch((e: unknown) => {
     entry.err = e instanceof Error ? e.name : 'error';
-    process.stderr.write(`[page2ai-remote] ${e instanceof Error ? e.stack : String(e)}\n`);
+    process.stderr.write(`[page2ai-remote] ${withoutUrls(e instanceof Error ? e.stack ?? e.name : String(e))}\n`);
     if (!res.headersSent) sendText(res, 500, 'Internal error\n');
     else if (!res.destroyed) res.destroy();
   });
@@ -417,7 +420,7 @@ const shutdown = (signal: string): void => {
 process.on('SIGTERM', () => shutdown('SIGTERM'));
 process.on('SIGINT', () => shutdown('SIGINT'));
 process.on('unhandledRejection', (reason) => {
-  process.stderr.write(`[page2ai-remote] unhandled rejection: ${reason instanceof Error ? reason.stack : String(reason)}\n`);
+  process.stderr.write(`[page2ai-remote] unhandled rejection: ${withoutUrls(reason instanceof Error ? reason.stack ?? reason.name : String(reason))}\n`);
 });
 
 // --- start-up self-test: the fetch policy must reach the code path real requests use ----------------
@@ -450,7 +453,7 @@ const selfTest = async (): Promise<void> => {
 try {
   await selfTest();
 } catch (e) {
-  process.stderr.write(`[page2ai-remote] start-up check failed: ${e instanceof Error ? e.message : String(e)}\n`);
+  process.stderr.write(`[page2ai-remote] start-up check failed: ${withoutUrls(e instanceof Error ? e.message : String(e))}\n`);
   process.exit(1);
 }
 

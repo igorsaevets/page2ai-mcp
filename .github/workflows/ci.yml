@@ -87,3 +87,35 @@ jobs:
       - name: The built server answers --version with its package version
         # The one way to see which server a name-only npx install runs (T180).
         run: test "$(timeout 10 node dist/index.js --version < /dev/null)" = "$(node -p "require('./package.json').version")"
+
+  remote:
+    # remote/ is the hosted server (the container image and the Vercel function), with its own package and tests.
+    # The root `npm test` excludes remote/**, so until T388 nothing ran them on a push or a pull request; among
+    # them is tests/log-keys-policy.test.mts, which fails when the server logs a field privacy.html does not name
+    # (P2A-108). Node 24 is what the container runs (remote/Dockerfile NODE_IMAGE) and type-strips server.mts.
+    name: remote (Node 24)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: remote
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: remote/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Type-check
+        run: npm run typecheck
+
+      - name: Test
+        run: npm test

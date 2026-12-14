@@ -19,7 +19,7 @@
 </head>
 <body>
   <h1>Privacy Policy</h1>
-  <p><em>Service: Page2AI MCP hosted endpoint (<code>page2ai.igorsaevets.com</code>; until the move is complete also <code>page2ai-mcp-remote.vercel.app</code>). Effective: 2026-08-30; updated 2026-12-06 (log lines also name a site's bot check or sign-in page; 2026-12-05: the Web Bot Auth signature on requests to websites; 2026-12-02: log lines about pages the server could not read).</em></p>
+  <p><em>Service: Page2AI MCP hosted endpoint (<code>page2ai.igorsaevets.com</code>; until the move is complete also <code>page2ai-mcp-remote.vercel.app</code>). Effective: 2026-08-30; updated 2026-12-14 (every field of the application's log lines is named; 2026-12-06: log lines also name a site's bot check or sign-in page; 2026-12-05: the Web Bot Auth signature on requests to websites; 2026-12-02: log lines about pages the server could not read).</em></p>
 
   <h2>Who operates this</h2>
   <p>
@@ -88,26 +88,95 @@
     <a href="https://datawagon.com/">DataWagon</a> in New York (USA). Cloudflare and
     the server's reverse proxies see each request's client IP address, user agent,
     request line and timing, and the server's edge proxy keeps an access log of
-    them. The application logs one line per request: the time, the status, how
-    long it took, the <strong>hostname</strong> of the page asked for (never the
-    full URL, never the page content) and a pseudonymous tag of the client that
-    is derived with a key held only in memory and changes on every restart; it
-    logs no IP address. For a page it could not read, the application writes one
-    more line: the time, the hostname of the page (never the full URL), the
-    reason (an HTTP status, an error code, the kind of bot check or sign-in
-    page the site answered with instead of the page, or the rule in the site's
-    own robots.txt that refused it, with its line number; a rule such as
-    <code>Disallow: /search</code> can show how the path began), the hostnames
-    of any redirects, and the response headers that name a refusal
-    (<code>server</code>, <code>content-type</code>, <code>retry-after</code>,
-    <code>cf-mitigated</code>, <code>x-amzn-waf-action</code>,
-    <code>x-datadome</code>, <code>www-authenticate</code>). These lines carry
-    no client tag and no client
-    IP address. Server logs are rotated by size (at most about 100&nbsp;MB
-    per service) and overwritten as new requests arrive. The operator copies only
-    the lines about pages not read to his own computer, to find and fix the pages
-    the service fails on, and deletes each copied line after 90 days; no other
-    copy is kept.
+    them. The application itself writes the lines below, one JSON object per line;
+    each field is named as it appears in the log.
+  </p>
+  <p><strong>One line per request</strong> to this server:</p>
+  <ul>
+    <li>When and how long: <code data-log-key="t">t</code> (the time) and
+      <code data-log-key="ms">ms</code> (how long the request took).</li>
+    <li>The request to this server: <code data-log-key="m">m</code> (the HTTP
+      method), <code data-log-key="p">p</code> (the path on this server, such as
+      <code>/api/mcp</code>, without its query string) and
+      <code data-log-key="s">s</code> (the HTTP status of the answer).</li>
+    <li>The kind of MCP call: <code data-log-key="rpc">rpc</code> (its method, such
+      as <code>tools/call</code>).</li>
+    <li>The page asked for: <code data-log-key="host">host</code>, its
+      <strong>hostname</strong> only.</li>
+    <li>The client: <code data-log-key="c">c</code>, a pseudonymous tag of its
+      network address (an IPv6 address by its /64 network), derived with a key held
+      only in memory that changes on every restart;
+      <code data-log-key="pf">pf</code>, the AI platform (<code>openai</code>,
+      <code>anthropic</code> or <code>google</code>) when the address is in that
+      platform's published address ranges; and <code data-log-key="ua">ua</code>,
+      the word <code>google</code> when the client's user agent is exactly
+      <code>Google</code>.</li>
+    <li>Service notes: <code data-log-key="note">note</code>
+      (<code>body-too-large</code>, <code>rate-limited</code>, <code>busy</code> or
+      <code>client-gone</code>), <code data-log-key="scope">scope</code>
+      (<code>global</code> when the server-wide limit refused the request) and
+      <code data-log-key="err">err</code> (the type of an internal error, such as
+      <code>AbortError</code>).</li>
+  </ul>
+  <p>
+    <strong>One more line for a page the server could not read</strong>
+    (<code data-log-key="event">event</code> <code>not-read</code>), refused by the
+    site's robots.txt or failed: <code data-log-key="time">time</code>;
+    <code data-log-key="kind">kind</code> (<code>refused</code> or
+    <code>failed</code>); <code data-log-key="site">site</code> and
+    <code data-log-key="url">url</code>, both the page's hostname;
+    <code data-log-key="reason">reason</code>,
+    <code data-log-key="message">message</code>,
+    <code data-log-key="status">status</code> and <code data-log-key="code">code</code>
+    (an HTTP status or an error code); <code data-log-key="wall">wall</code> (the kind
+    of bot check or sign-in page the site answered with instead of the page);
+    <code data-log-key="robots">robots</code> (the rule in the site's own robots.txt
+    that refused it, with its line number and any crawl delay it sets; a rule such
+    as <code>Disallow: /search</code> can show how the path began);
+    <code data-log-key="robots_unread">robots_unread</code> (robots.txt files that
+    could not be read, by hostname and reason);
+    <code data-log-key="final_url">final_url</code> and
+    <code data-log-key="redirects">redirects</code> (the hostnames and statuses of
+    any redirects); <code data-log-key="headers">headers</code> (only the response
+    headers that name a refusal: <code>server</code>, <code>content-type</code>,
+    <code>retry-after</code>, <code>cf-mitigated</code>,
+    <code>x-amzn-waf-action</code>, <code>x-datadome</code>,
+    <code>www-authenticate</code>); <code data-log-key="elapsed_ms">elapsed_ms</code>;
+    <code data-log-key="user_agent">user_agent</code> (this service's own user agent)
+    and <code data-log-key="core">core</code> (the version of its conversion
+    library). These lines carry no client tag and no client IP address.
+  </p>
+  <p>
+    <strong>Lines about the server itself</strong>, when it starts or stops
+    (<code>event</code> <code>listening</code>, <code>shutdown</code> or
+    <code>shutdown-cut</code>): <code data-log-key="port">port</code>; this
+    service's own user agent (<code>ua</code>); the state of its request signature,
+    the id of its signing key and the address of its key directory
+    (<code data-log-key="wba">wba</code>); its limits
+    (<code data-log-key="limits">limits</code>,
+    <code data-log-key="maxTimeoutMs">maxTimeoutMs</code>); the ports it may fetch
+    from (<code data-log-key="ports">ports</code>); how many extra addresses it
+    blocks (<code data-log-key="extraBlocked">extraBlocked</code>); the date and size
+    of the published platform address ranges it loaded
+    (<code data-log-key="platformRanges">platformRanges</code>); the signal that
+    stopped it (<code data-log-key="signal">signal</code>) and how many requests
+    were still running (<code data-log-key="inflight">inflight</code>). They hold
+    nothing about any client or page.
+  </p>
+  <p>
+    <strong>Never in the application's lines:</strong> a page's full URL (its path,
+    query or fragment), a page's content, a client's IP address, a client's user
+    agent beyond the word <code>google</code> above, request headers or bodies, and
+    any argument of a tool call other than the page's hostname. When the server
+    writes an internal error to its error output, which the same log keeps, every
+    web address in the error's text is cut to its hostname first. An automated test
+    fails when the server's code writes a field this page does not name.
+  </p>
+  <p>
+    Server logs are rotated by size (at most about 100&nbsp;MB per service) and
+    overwritten as new requests arrive. The operator copies only the lines about
+    pages not read to his own computer, to find and fix the pages the service fails
+    on, and deletes each copied line after 90 days; no other copy is kept.
   </p>
   <p>
     <strong><code>page2ai-mcp-remote.vercel.app</code></strong> (the earlier
