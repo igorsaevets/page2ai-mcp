@@ -127,3 +127,99 @@ test('conversions: a global cap, a per-client cap, platforms may use every slot,
   a2!(); p1!(); p2!();
   assert.equal(gate.active, 1);
 });
+
+// T392: a call that finds no free slot waits for one instead of being refused at once.
+const pending = <T,>(p: Promise<T>): Promise<T | 'pending'> => Promise.race([p, new Promise<'pending'>((r) => setImmediate(() => r('pending')))]);
+
+test('conversions: a waiting call gets the first slot freed, in the order calls came', async () => {
+  const gate = new ConcurrencyGate(1, 1, 8);
+  const a = gate.acquire({ key: 'a', platform: null });
+  assert.ok(a);
+  const b = gate.wait({ key: 'b', platform: null }, 5_000);
+  const c = gate.wait({ key: 'c', platform: null }, 5_000);
+  assert.equal(await pending(b), 'pending');
+  assert.equal(gate.waiting, 2);
+  a!();
+  const bRelease = await b;
+  assert.equal(typeof bRelease, 'function', 'b came first and gets the slot');
+  assert.equal(await pending(c), 'pending', 'c still waits: the one slot is b\'s');
+  assert.equal(gate.active, 1);
+  bRelease!();
+  const cRelease = await c;
+  assert.equal(typeof cRelease, 'function');
+  cRelease!();
+  assert.equal(gate.active, 0);
+  assert.equal(gate.waiting, 0);
+});
+
+test('conversions: a wait ends with null at its deadline and leaves no claim on the next slot', async () => {
+  const gate = new ConcurrencyGate(1, 1, 8);
+  const a = gate.acquire({ key: 'a', platform: null });
+  const started = Date.now();
+  assert.equal(await gate.wait({ key: 'b', platform: null }, 60), null);
+  assert.ok(Date.now() - started >= 50, 'it waited');
+  assert.equal(gate.waiting, 0);
+  a!();
+  assert.equal(gate.active, 0, 'the freed slot went to nobody');
+  assert.ok(gate.acquire({ key: 'c', platform: null }));
+});
+
+test('conversions: an aborted wait ends with null at once; an aborted signal does not wait at all', async () => {
+  const gate = new ConcurrencyGate(1, 1, 8);
+  const a = gate.acquire({ key: 'a', platform: null });
+  const gone = new AbortController();
+  const b = gate.wait({ key: 'b', platform: null }, 5_000, gone.signal);
+  assert.equal(await pending(b), 'pending');
+  gone.abort();
+  assert.equal(await b, null);
+  assert.equal(gate.waiting, 0);
+  assert.equal(await gate.wait({ key: 'c', platform: null }, 5_000, gone.signal), null);
+  a!();
+  assert.equal(gate.active, 0);
+});
+
+test('conversions: the queue is bounded, and one address may take only a quarter of it', async () => {
+  const gate = new ConcurrencyGate(1, 1, 4);
+  const a = gate.acquire({ key: 'a', platform: null });
+  const waits = [gate.wait({ key: 'b', platform: null }, 5_000)];
+  assert.equal(await gate.wait({ key: 'b', platform: null }, 5_000), null, 'b already holds its one place in line');
+  waits.push(gate.wait({ key: 'c', platform: null }, 5_000), gate.wait({ key: 'p', platform: 'anthropic' }, 5_000));
+  waits.push(gate.wait({ key: 'p', platform: 'anthropic' }, 5_000));
+  assert.equal(gate.waiting, 4);
+  assert.equal(await gate.wait({ key: 'p', platform: 'anthropic' }, 5_000), null, 'the queue is full');
+  assert.equal(await gate.wait({ key: 'd', platform: null }, 5_000), null);
+  // Drain: every waiter gets its slot in turn.
+  let release = a;
+  for (const w of waits) {
+    release!();
+    release = await w;
+    assert.equal(typeof release, 'function');
+  }
+  release!();
+  assert.equal(gate.active, 0);
+});
+
+test('conversions: a waiter whose own client is at its cap lets the calls behind it pass', async () => {
+  const gate = new ConcurrencyGate(2, 1, 8);
+  const a = gate.acquire({ key: 'a', platform: null });
+  const b = gate.acquire({ key: 'b', platform: null });
+  const aAgain = gate.wait({ key: 'a', platform: null }, 5_000);
+  const c = gate.wait({ key: 'c', platform: null }, 5_000);
+  b!();
+  const cRelease = await c;
+  assert.equal(typeof cRelease, 'function', 'c passed a, which already holds its one slot');
+  assert.equal(await pending(aAgain), 'pending');
+  a!();
+  const aRelease = await aAgain;
+  assert.equal(typeof aRelease, 'function');
+  aRelease!(); cRelease!();
+  assert.equal(gate.active, 0);
+  assert.equal(gate.waiting, 0);
+});
+
+test('conversions: with no queue (maxWaiting 0) a call finding no slot is refused at once, as before T392', async () => {
+  const gate = new ConcurrencyGate(1, 1);
+  const a = gate.acquire({ key: 'a', platform: null });
+  assert.equal(await gate.wait({ key: 'b', platform: null }, 5_000), null);
+  a!();
+});

@@ -19,7 +19,7 @@
 </head>
 <body>
   <h1>Privacy Policy</h1>
-  <p><em>Service: Page2AI MCP hosted endpoint (<code>page2ai.igorsaevets.com</code>; until the move is complete also <code>page2ai-mcp-remote.vercel.app</code>). Effective: 2026-08-30; updated 2026-12-14 (every field of the application's log lines is named; 2026-12-06: log lines also name a site's bot check or sign-in page; 2026-12-05: the Web Bot Auth signature on requests to websites; 2026-12-02: log lines about pages the server could not read).</em></p>
+  <p><em>Service: Page2AI MCP hosted endpoint (<code>page2ai.igorsaevets.com</code>; until the move is complete also <code>page2ai-mcp-remote.vercel.app</code>). Effective: 2026-08-30; updated 2026-12-14 (every field of the application's log lines is named; lines about pages not read also cover a page without readable text and a conversion that failed, and name the AI platform; a request line notes how long a conversion waited; 2026-12-06: log lines also name a site's bot check or sign-in page; 2026-12-05: the Web Bot Auth signature on requests to websites; 2026-12-02: log lines about pages the server could not read).</em></p>
 
   <h2>Who operates this</h2>
   <p>
@@ -113,7 +113,9 @@
       <code>Google</code>.</li>
     <li>Service notes: <code data-log-key="note">note</code>
       (<code>body-too-large</code>, <code>rate-limited</code>, <code>busy</code> or
-      <code>client-gone</code>), <code data-log-key="scope">scope</code>
+      <code>client-gone</code>), <code data-log-key="wait">wait</code> (how long, in
+      milliseconds, a page conversion waited for the server to finish others first),
+      <code data-log-key="scope">scope</code>
       (<code>global</code> when the server-wide limit refused the request) and
       <code data-log-key="err">err</code> (the type of an internal error, such as
       <code>AbortError</code>).</li>
@@ -122,7 +124,9 @@
     <strong>One more line for a page the server could not read</strong>
     (<code data-log-key="event">event</code> <code>not-read</code>), refused by the
     site's robots.txt (a rule in it, or, on <code>page2ai.igorsaevets.com</code>, a
-    robots.txt that could not be read) or failed: <code data-log-key="time">time</code>;
+    robots.txt that could not be read) or failed, including a page that came back
+    without readable text and a page the server itself failed to convert:
+    <code data-log-key="time">time</code>;
     <code data-log-key="kind">kind</code> (<code>refused</code> or
     <code>failed</code>); <code data-log-key="site">site</code> and
     <code data-log-key="url">url</code>, both the page's hostname;
@@ -143,9 +147,10 @@
     <code>retry-after</code>, <code>cf-mitigated</code>,
     <code>x-amzn-waf-action</code>, <code>x-datadome</code>,
     <code>www-authenticate</code>); <code data-log-key="elapsed_ms">elapsed_ms</code>;
-    <code data-log-key="user_agent">user_agent</code> (this service's own user agent)
-    and <code data-log-key="core">core</code> (the version of its conversion
-    library). These lines carry no client tag and no client IP address.
+    <code data-log-key="user_agent">user_agent</code> (this service's own user agent);
+    <code data-log-key="core">core</code> (the version of its conversion
+    library); and <code>pf</code>, the AI platform the request came from, as on the
+    request line above. These lines carry no client tag and no client IP address.
   </p>
   <p>
     <strong>Lines about the server itself</strong>, when it starts or stops

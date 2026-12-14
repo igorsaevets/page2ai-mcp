@@ -23,11 +23,15 @@ author (on Vercel, and on a container host behind Cloudflare). The local variant
   stateless Streamable HTTP, no Redis) + in-code per-IP rate limiter.
 - `server.mts` — the same handler as one long-lived Node process for a container (`Dockerfile`):
   `/api/mcp`, the static pages, `/healthz`; a 1 MB body cap; per-client and global rate limits and a
-  cap on conversions running at once (`lib/limits.mts`, `tests/limits.test.mts`); a client that goes
-  away aborts its page fetch; graceful shutdown on SIGTERM; one log line per request with the
-  target's hostname only, and one `"event":"not-read"` line per page it could not read (core's
-  `hostOnlyEntry`: host names, the reason, no path or query; our own blocked-address refusals are not
-  written; `tests/not-read-log.test.mts`). `public/privacy.html` names every field of these lines
+  cap on conversions running at once (`lib/limits.mts`, `tests/limits.test.mts`), where a call that
+  finds no free slot waits for one, up to 15 s, before it is refused as busy (`wait` on its request
+  line); a client that goes away leaves the queue or aborts its page fetch; graceful shutdown on
+  SIGTERM; one log line per request with the target's hostname only, and one `"event":"not-read"` line
+  per page it could not read (core's `hostOnlyEntry`: host names, the reason, no path or query; our own
+  blocked-address refusals are not written; `pf` names the AI platform the call came from;
+  `tests/not-read-log.test.mts`), including the two outcomes core does not log, written by
+  `handleHosted`: `no-text` (the page came out without readable text) and `unexpected` (our own code
+  failed; `tests/hosted-not-read.test.mts`). `public/privacy.html` names every field of these lines
   (`data-log-key`), and `tests/log-keys-policy.test.mts` fails on a field it does not name; error text
   on stderr has its web addresses cut to their hosts (`lib/log-safe.mts`). CI runs these tests in the
   `remote` job. Node 24 runs the TypeScript as is (`node server.mts`).
@@ -89,7 +93,8 @@ the host's own public address (IPs or CIDR ranges, comma-separated; never in cod
 server refuses to start until each rule is shown to be in effect on the real handler. Tunables, with
 defaults: `PAGE2AI_RATE_PER_IP` 30, `PAGE2AI_RATE_PER_PLATFORM_IP` 120, `PAGE2AI_RATE_GLOBAL` 300 (per
 minute), `PAGE2AI_RATE_IPV6_PREFIX` 64, `PAGE2AI_MAX_CONCURRENT` 4, `PAGE2AI_MAX_CONCURRENT_PER_CLIENT`
-2, `PAGE2AI_MAX_BODY_BYTES` 1048576, `PAGE2AI_SHUTDOWN_GRACE_MS` 25000. The client address is read
+2, `PAGE2AI_SLOT_WAIT_MS` 15000 (0: refuse at once), `PAGE2AI_MAX_WAITING` 16, `PAGE2AI_MAX_BODY_BYTES`
+1048576, `PAGE2AI_SHUTDOWN_GRACE_MS` 25000. The client address is read
 from `X-Real-IP`, which the proxy in front sets; the Vercel function keeps its own limiter.
 
 Signed requests (Web Bot Auth, core 0.4.34+), off unless both are set: `PAGE2AI_WBA_KEY`, an Ed25519

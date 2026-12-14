@@ -149,28 +149,41 @@ export interface RateRefusal {
 
 // Conversions running at once: a few 10 MB pages must not exhaust the container's memory. A client may
 // hold perClient slots; a platform address (many users behind it) may hold all of them.
+// A call that finds no free slot can wait for one (wait()), in the order calls came (T392: calls refused as busy
+// at once while the slot they needed came free 1 to 6 s later, and their clients did not try again). The queue
+// is bounded: at most maxWaiting calls, and a client that is not a platform address at most a quarter of them,
+// so one address cannot fill it.
+interface Waiter { client: Client; done: (release: (() => void) | null) => void }
+
 export class ConcurrencyGate {
   private total = 0;
   private readonly perKey = new Map<string, number>();
+  private readonly waiters: Waiter[] = [];
   private readonly max: number;
   private readonly perClient: number;
+  private readonly maxWaiting: number;
 
-  constructor(max: number, perClient: number) {
+  constructor(max: number, perClient: number, maxWaiting = 0) {
     this.max = max;
     this.perClient = perClient;
+    this.maxWaiting = maxWaiting;
   }
 
   get active(): number {
     return this.total;
   }
 
-  /** A release function, or null when the endpoint or this client is at its limit. */
-  acquire(client: Client): (() => void) | null {
-    if (this.total >= this.max) return null;
-    const used = this.perKey.get(client.key) ?? 0;
-    if (used >= (client.platform ? this.max : this.perClient)) return null;
+  get waiting(): number {
+    return this.waiters.length;
+  }
+
+  private fits(client: Client): boolean {
+    return this.total < this.max && (this.perKey.get(client.key) ?? 0) < (client.platform ? this.max : this.perClient);
+  }
+
+  private grant(client: Client): () => void {
     this.total += 1;
-    this.perKey.set(client.key, used + 1);
+    this.perKey.set(client.key, (this.perKey.get(client.key) ?? 0) + 1);
     let released = false;
     return () => {
       if (released) return;
@@ -179,6 +192,53 @@ export class ConcurrencyGate {
       const left = (this.perKey.get(client.key) ?? 1) - 1;
       if (left <= 0) this.perKey.delete(client.key);
       else this.perKey.set(client.key, left);
+      this.serve();
     };
+  }
+
+  // A freed slot goes to the first waiting call that may take it; one whose own client holds all the slots it may
+  // hold keeps its place, and the calls behind it are served past it.
+  private serve(): void {
+    for (let i = 0; i < this.waiters.length && this.total < this.max;) {
+      const waiter = this.waiters[i];
+      if (!this.fits(waiter.client)) { i += 1; continue; }
+      this.waiters.splice(i, 1);
+      waiter.done(this.grant(waiter.client));
+    }
+  }
+
+  /** A release function, or null when the endpoint or this client is at its limit. */
+  acquire(client: Client): (() => void) | null {
+    return this.fits(client) ? this.grant(client) : null;
+  }
+
+  /**
+   * As acquire(), but with no free slot the call waits up to `ms` for one. Null when none came free in time, when
+   * the queue (or this client's share of it) is full, or when `signal` aborts the wait.
+   */
+  wait(client: Client, ms: number, signal?: AbortSignal): Promise<(() => void) | null> {
+    const now = this.acquire(client);
+    if (now || ms <= 0 || signal?.aborted || this.waiters.length >= this.maxWaiting) return Promise.resolve(now);
+    const share = client.platform ? this.maxWaiting : Math.max(1, Math.floor(this.maxWaiting / 4));
+    if (this.waiters.filter((w) => w.client.key === client.key).length >= share) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      const leave = (): void => {
+        const at = this.waiters.indexOf(waiter);
+        if (at < 0) return;
+        this.waiters.splice(at, 1);
+        waiter.done(null);
+      };
+      const timer = setTimeout(leave, ms);
+      const waiter: Waiter = {
+        client,
+        done: (release) => {
+          clearTimeout(timer);
+          signal?.removeEventListener('abort', leave);
+          resolve(release);
+        },
+      };
+      signal?.addEventListener('abort', leave, { once: true });
+      this.waiters.push(waiter);
+    });
   }
 }
