@@ -5,6 +5,28 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html); while the
 major version is `0`, a minor bump may carry breaking changes.
 
+## 0.14.0 - 2026-12-14
+
+### Fixed
+
+- **`query` keeps to `max_length` (P2A-110).** Up to 0.13.1 the best-ranked section always came back whole, however
+  long: 1,232 characters for `max_length` 300 on the bug's synthetic page, 89,981 for 3,000 on a real page whose one
+  section held 88,514, and 3,372 for 3,000 on a documentation page. Now the result is never longer than `max_length`
+  (the notes after it aside). A matching section that does not fit whole comes back as its part where the query
+  matches best: it starts at the best-matching block (a paragraph, a list item, a table row with its table's header,
+  a code block whole), at the section's heading when the match is near it, or at the title row of the record the
+  match belongs to; it never starts inside a paragraph or a code block.
+
+### Changed
+
+- **The query note says where to read on.** For a section cut to a part, the note names the section's `start_index`
+  and length, the part's characters, and the `start_index` to read on from without `query`; matching sections left
+  out are listed best first with their `start_index` and length (up to 10, then a count). The local server keeps the
+  page for those calls, as it does for parts. «Showing N of M sections» now counts the sections that match the query
+  (it counted every heading of the page), and the characters include the blank lines between sections. A later
+  section gets a part of its own only while a quarter of `max_length` is left. The hosted endpoint has no
+  `max_length`, so it still returns every matching section whole.
+
 ## 0.13.1 - 2026-12-12
 
 ### Fixed

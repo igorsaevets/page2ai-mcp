@@ -50,8 +50,9 @@ const START_INDEX_TEXT =
   `on the first part. Later parts come from the text the first part was cut from, kept for ${KEEP_MINUTES} minutes.`;
 const QUERY_TEXT =
   'A free-text query to filter the page by relevance. When given, only the sections whose text ' +
-  'matches the query are returned, ranked by BM25 and fitted into max_length. Ignores start_index. ' +
-  'For the full page, omit this parameter.';
+  'matches the query are returned, ranked by BM25 and fitted into max_length: a section that does not fit whole ' +
+  'comes back as its part where the query matches best, and the result names the start_index to read on from ' +
+  'without query. Ignores start_index. For the full page, omit this parameter.';
 // core's own name for it is pdfPages (0.5.0); the tool says `pages` (P2A-098 part 2).
 const PAGES_TEXT =
   'PDFs only: the pages to read, counting from 1: "4", "4-9", or "120-" for page 120 to the end. Without it a PDF ' +
@@ -542,8 +543,9 @@ const partOf = (text: string, notes: string[], parts: Parts): PageToMarkdownResu
   if (parts.query) {
     const ranked = querySections(text, parts.query, parts.maxLength ?? text.length);
     if (ranked) {
-      const body = ranked.sections.map((s) => s.text).join('\n\n');
-      return withNotes(body, [...notes, ranked.note]);
+      // The note names offsets to read on from without query (P2A-110): they point into this copy of the page.
+      if (parts.key && (ranked.cut.length > 0 || ranked.left.length > 0)) keepPage(parts.key, text);
+      return withNotes(ranked.body, [...notes, ranked.note]);
     }
     // No sections matched or no headings on the page: fall through to normal paging
     // with a note, so the agent still gets the page content.
