@@ -162,8 +162,11 @@ const startServer = async (t: TestContext, env: Record<string, string>) => {
     child.on('exit', (code) => { clearTimeout(timer); clearInterval(poll); reject(new Error(`server exited ${code}`)); });
   });
   const line = out.split('\n').find((l) => l.includes('"event":"listening"')) ?? '{}';
-  const listening = JSON.parse(line) as { wba?: { state?: string; keyid?: string; agent?: string } };
-  return { port, wba: listening.wba ?? {}, output: () => out };
+  const listening = JSON.parse(line) as {
+    wba?: { state?: string; keyid?: string; agent?: string };
+    robots_unreachable?: string;
+  };
+  return { port, wba: listening.wba ?? {}, robotsUnreachable: listening.robots_unreachable, output: () => out };
 };
 
 const get = (port: number, path: string, host: string, method = 'GET') =>
@@ -183,6 +186,8 @@ test('server.mts: the signed key directory at the well-known path, and at / on a
   assert.equal(srv.wba.state, 'on');
   assert.equal(srv.wba.keyid, ed25519Thumbprint(k.x));
   assert.equal(srv.wba.agent, AGENT);
+  // T389: where it signs, a page whose robots.txt cannot be read is not requested (core 0.5.5).
+  assert.equal(srv.robotsUnreachable, 'refuse');
 
   const d = await get(srv.port, WELL_KNOWN, 'fetcher.example');
   assert.equal(d.status, 200);
@@ -225,11 +230,13 @@ test('server.mts: without a key, or with one it cannot read, it runs unsigned an
   const plain = await startServer(t, {});
   assert.equal(plain.wba.state, 'off');
   assert.equal(plain.wba.keyid, undefined);
+  assert.equal(plain.robotsUnreachable, 'request', "unsigned keeps core's default");
   assert.equal((await get(plain.port, WELL_KNOWN, 'fetcher.example')).status, 404);
 
   const unreadable = `zz-not-a-jwk-${'Q'.repeat(32)}`;
   const bad = await startServer(t, { PAGE2AI_WBA_KEY: unreadable, PAGE2AI_WBA_AGENT: AGENT });
   assert.match(String(bad.wba.state), /^off: PAGE2AI_WBA_KEY is not a JWK/);
+  assert.equal(bad.robotsUnreachable, 'request');
   assert.equal((await get(bad.port, WELL_KNOWN, 'fetcher.example')).status, 404);
   assert.match(String((await get(bad.port, '/', 'fetcher.example')).headers['content-type']), /^text\/html/);
   assert.ok(!bad.output().includes(unreadable), 'the unreadable key is printed');

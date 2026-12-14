@@ -121,7 +121,8 @@
   <p>
     <strong>One more line for a page the server could not read</strong>
     (<code data-log-key="event">event</code> <code>not-read</code>), refused by the
-    site's robots.txt or failed: <code data-log-key="time">time</code>;
+    site's robots.txt (a rule in it, or, on <code>page2ai.igorsaevets.com</code>, a
+    robots.txt that could not be read) or failed: <code data-log-key="time">time</code>;
     <code data-log-key="kind">kind</code> (<code>refused</code> or
     <code>failed</code>); <code data-log-key="site">site</code> and
     <code data-log-key="url">url</code>, both the page's hostname;
@@ -152,7 +153,9 @@
     <code>shutdown-cut</code>): <code data-log-key="port">port</code>; this
     service's own user agent (<code>ua</code>); the state of its request signature,
     the id of its signing key and the address of its key directory
-    (<code data-log-key="wba">wba</code>); its limits
+    (<code data-log-key="wba">wba</code>); whether it requests a page whose site's
+    robots.txt could not be read (<code data-log-key="robots_unreachable">robots_unreachable</code>:
+    <code>refuse</code> where it signs, <code>request</code> otherwise); its limits
     (<code data-log-key="limits">limits</code>,
     <code data-log-key="maxTimeoutMs">maxTimeoutMs</code>); the ports it may fetch
     from (<code data-log-key="ports">ports</code>); how many extra addresses it

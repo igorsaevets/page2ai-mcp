@@ -18,7 +18,7 @@
 </head>
 <body>
   <h1>Terms of Use</h1>
-  <p><em>Service: Page2AI MCP hosted endpoint (<code>page2ai.igorsaevets.com</code>; until the move is complete also <code>page2ai-mcp-remote.vercel.app</code>). Effective: 2026-08-30.</em></p>
+  <p><em>Service: the Page2AI MCP hosted endpoint at <code>page2ai.igorsaevets.com</code>, and its earlier address <code>page2ai-mcp-remote.vercel.app</code>, which still answers. Effective: 2026-12-14 (previous version: 2026-08-30).</em></p>
 
   <h2>The service</h2>
   <p>
@@ -29,6 +29,35 @@
     <a href="https://github.com/igorsaevets/page2ai-mcp/blob/main/LICENSE">MIT license</a>;
     these terms govern the hosted instance, not the code.
   </p>
+
+  <h2>The addresses, and how each reads a page</h2>
+  <p>
+    Each tool call reads the one page it names, and the redirects that page leads to; the service follows no
+    links and crawls nothing. Before it requests a page, it reads that site's <code>robots.txt</code> and obeys
+    the group for <code>Page2AI</code> (or <code>*</code>): a <code>Disallow</code> rule keeps the page out, and a
+    <code>Crawl-delay</code> spaces its requests to the site (a delay longer than 10 seconds keeps the page out).
+    Details: <a href="https://page2ai.net/fetcher/">page2ai.net/fetcher</a>.
+  </p>
+  <ul>
+    <li>
+      <strong><code>page2ai.igorsaevets.com</code></strong>, the current hosted service, signs its requests (Web
+      Bot Auth, <code>Signature-Agent: "https://fetcher.page2ai.net"</code>). When a site's <code>robots.txt</code>
+      answers 429 or 5xx, does not answer within 8 seconds, or cannot be reached, it does not request the page,
+      unless a copy of that <code>robots.txt</code> it read in the last 30 days permits it.
+    </li>
+    <li>
+      <strong><code>page2ai-mcp-remote.vercel.app</code></strong>, the earlier hosted address, runs the same code
+      without signing its requests. It obeys <code>Disallow</code> and <code>Crawl-delay</code> the same way; when
+      a site's <code>robots.txt</code> cannot be read (429, 5xx, no answer) and no copy from the last 30 days is
+      kept, that file sets no rule and the page is requested.
+    </li>
+    <li>
+      <strong>Local installations</strong>, the open-source Page2AI MCP server run on a person's own computer (for
+      example <code>npx page2ai-mcp</code>), are not this service, and these terms do not govern them: their
+      requests come from that person's own connection, unsigned, under that person's control and responsibility.
+      A current version reads <code>robots.txt</code> as the earlier hosted address does.
+    </li>
+  </ul>
 
   <h2>Eligibility</h2>
   <p>
@@ -43,9 +72,10 @@
     endpoint, using it as a relay/proxy to disguise traffic origin, probing
     internal or private networks, attempting to reach login-required or paywalled
     content, circumventing any website's access controls or rate limits, and any
-    unlawful use. Respect the terms of the websites you convert; the service does
-    not evaluate robots.txt for you — the authority to read a page is yours to
-    have, the service only converts it.
+    unlawful use. Respect the terms of the websites you convert. The service reads
+    each site's robots.txt as described above, but that is not a permission: the
+    authority to read a page is yours to have; the service only fetches and
+    converts it.
   </p>
 
   <h2>Limits</h2>
