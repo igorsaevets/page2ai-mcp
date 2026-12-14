@@ -27,7 +27,10 @@ author (on Vercel, and on a container host behind Cloudflare). The local variant
   away aborts its page fetch; graceful shutdown on SIGTERM; one log line per request with the
   target's hostname only, and one `"event":"not-read"` line per page it could not read (core's
   `hostOnlyEntry`: host names, the reason, no path or query; our own blocked-address refusals are not
-  written; `tests/not-read-log.test.mts`). Node 24 runs the TypeScript as is (`node server.mts`).
+  written; `tests/not-read-log.test.mts`). `public/privacy.html` names every field of these lines
+  (`data-log-key`), and `tests/log-keys-policy.test.mts` fails on a field it does not name; error text
+  on stderr has its web addresses cut to their hosts (`lib/log-safe.mts`). CI runs these tests in the
+  `remote` job. Node 24 runs the TypeScript as is (`node server.mts`).
 - Limit answers (both hosts, `limitAnswer` in `api/mcp.ts`, `tests/limit-answers.test.mts`,
   `tests/server-limits.test.mts`): a request refused by a rate limit or by the conversion cap is
   answered with its own JSON-RPC id. A refused `tools/call` is a tool result with `isError` at HTTP 200
