@@ -12,6 +12,7 @@ major version is `0`, a minor bump may carry breaking changes.
 - `server.json` lists the hosted endpoint `https://page2ai.igorsaevets.com/api/mcp`
   (Streamable HTTP, no sign-in) under `remotes`, points `websiteUrl` at `https://page2ai.net/mcp/`
   (the old github.io address redirects there) and no longer says "Local, no external API calls".
+  The description says PDFs are read by the local server only: the hosted endpoint reads none.
   The MCP Registry shows it from the next release on; no code change.
 
 ## 0.14.0 - 2026-12-14
