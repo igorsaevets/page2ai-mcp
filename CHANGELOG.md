@@ -5,6 +5,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html); while the
 major version is `0`, a minor bump may carry breaking changes.
 
+## Unreleased
+
+### Changed
+
+- `server.json` lists the hosted endpoint `https://page2ai.igorsaevets.com/api/mcp`
+  (Streamable HTTP, no sign-in) under `remotes`, points `websiteUrl` at `https://page2ai.net/mcp/`
+  (the old github.io address redirects there) and no longer says "Local, no external API calls".
+  The MCP Registry shows it from the next release on; no code change.
+
 ## 0.14.0 - 2026-12-14
 
 ### Fixed
