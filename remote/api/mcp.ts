@@ -3,8 +3,9 @@
 // Reuses the exact tool implementation shipped in @page2ai/mcp, so the hosted
 // endpoint inherits the same SSRF guard, 10MB size cap, timeout enforcement
 // and error mapping as the local stdio server — one source of truth.
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createMcpHandler } from 'mcp-handler';
-import { DEFAULT_UA, getFetchLogSink } from '@page2ai/core';
+import { DEFAULT_UA, getFetchLogSink, hostOnlyEntry, setFetchLogSink, type FetchLogEntry } from '@page2ai/core';
 import { NO_BODY_MARKER } from '@page2ai/mcp/dist/tools/next-steps.js';
 // The hosted definition is the contract the ChatGPT plugin was reviewed with (a URL only,
 // no Agent Bridge); the local server's own definition also takes `html` and names the bridge.
@@ -29,16 +30,17 @@ const MAX_PER_INSTANCE = 300;
 const hits = new Map<string, { count: number; resetAt: number }>();
 let instanceWindow = { count: 0, resetAt: 0 };
 
-function limited(ip: string): boolean {
+// Which limit refused the request (the `scope` of its "not-read" line), or null when none did.
+function limited(ip: string): 'instance' | 'ip' | null {
   const now = Date.now();
   if (now > instanceWindow.resetAt) {
     instanceWindow = { count: 0, resetAt: now + WINDOW_MS };
   }
   instanceWindow.count += 1;
-  if (instanceWindow.count > MAX_PER_INSTANCE) return true;
+  if (instanceWindow.count > MAX_PER_INSTANCE) return 'instance';
 
-  const entry = hits.get(ip);
-  if (!entry || now > entry.resetAt) {
+  const hit = hits.get(ip);
+  if (!hit || now > hit.resetAt) {
     // Memory bound under address-rotation abuse: evict only expired windows,
     // never live ones, so a hot IP cannot ride a mass-eviction to a fresh
     // window. The instance-wide counter above caps the blast radius anyway.
@@ -48,10 +50,10 @@ function limited(ip: string): boolean {
       }
     }
     hits.set(ip, { count: 1, resetAt: now + WINDOW_MS });
-    return false;
+    return null;
   }
-  entry.count += 1;
-  return entry.count > MAX_PER_IP;
+  hit.count += 1;
+  return hit.count > MAX_PER_IP ? 'ip' : null;
 }
 
 // vercel.json stops this function at 30 s (maxDuration, cut from 90 on 2026-08-30 as the
@@ -122,7 +124,8 @@ export function oneTextBlock<R extends { content: ContentBlock[] }>(result: R): 
 // caught a failure it did not expect («Unexpected error:», a bug of ours or of the converter: its text is not
 // kept, only the host). The line goes to core's fetch-log sink with the host name alone: on the container
 // (server.mts) that is the "not-read" line, which also drops a second line for a call core has logged; on
-// Vercel no sink is set and nothing is written. lib/log-safe.mts lists these two reasons.
+// Vercel it is vercelNotRead below, the same line (until T406 no sink was set there and nothing was written).
+// lib/log-safe.mts lists these two reasons.
 const CORE_VERSION = /^page2ai-core\/(\S+)/.exec(DEFAULT_UA)?.[1] ?? 'unknown';
 function logNotReadByHandler(url: string, result: { isError?: boolean; content: ContentBlock[] }, startedMs: number): void {
   const sink = getFetchLogSink();
@@ -146,6 +149,64 @@ function logNotReadByHandler(url: string, result: { isError?: boolean; content: 
     core: CORE_VERSION,
   });
 }
+
+// --- pages not read, on Vercel (P2A-147, T406) ----------------------------------------------------------
+// The container writes one "not-read" line for each page a site refused or that failed (server.mts, keepNotRead in
+// lib/log-safe.mts). Until T406 this function wrote nothing, so the refusals behind the ChatGPT plugin's error rate
+// (OpenAI counts every isError result as a failed call, at HTTP 200 too) could not be told apart. On Vercel
+// (VERCEL=1, which the platform sets for every function) the same line goes to stdout, which Vercel keeps as the
+// function's runtime log: the page's host and why it was not read (core's hostOnlyEntry), never its path or query,
+// and nothing about the client; public/privacy.html names every field (tests/log-keys-policy.test.mts). A
+// tools/call that this function's own rate limit refuses gets a line too (reason rate-limited, scope ip or
+// instance): since PR #90 such a refusal answers HTTP 200, so no status count shows it. As in the container, one
+// call writes at most one line, and none of the handler's own reasons after core has written one. The container
+// never sets VERCEL and keeps its own sink, set after this module loads.
+const ON_VERCEL = process.env.VERCEL === '1';
+const HANDLER_REASONS: ReadonlySet<string> = new Set(['no-text', 'unexpected']);
+interface VercelCall { logged: boolean }
+const vercelCall = new AsyncLocalStorage<VercelCall>();
+/** Runs one request as one call: the pages it fetches write at most one "not-read" line between them. */
+export const asVercelCall = <T>(fn: () => T): T => vercelCall.run({ logged: false }, fn);
+
+// console.log, the output Vercel documents as a function's runtime log (docs: Vercel MCP tools, get_runtime_logs).
+const log = (entry: Record<string, unknown>): void => {
+  console.log(JSON.stringify({ t: new Date().toISOString(), ...entry }));
+};
+
+/** The sink this function sets on Vercel: one "not-read" line per call, host names only. */
+export function vercelNotRead(e: FetchLogEntry): void {
+  // Our own address policy (the SSRF guard, the port rule) is no site's refusal, and its targets are internal.
+  if (e.reason === 'blocked-address') return;
+  const call = vercelCall.getStore();
+  if (call) {
+    if (HANDLER_REASONS.has(e.reason) && call.logged) return;
+    call.logged = true;
+  }
+  log({ event: 'not-read', ...hostOnlyEntry(e) });
+}
+
+/** One line per tools/call in a body that a rate limit refused: the host of its `url` and the limit's scope. */
+export function logRateLimited(body: string | undefined, scope: 'instance' | 'ip'): void {
+  let message: unknown;
+  try {
+    message = body === undefined ? undefined : JSON.parse(body);
+  } catch {
+    return;
+  }
+  for (const m of Array.isArray(message) ? message : [message]) {
+    const call = m as { method?: unknown; params?: { arguments?: { url?: unknown } } } | null;
+    if (call?.method !== 'tools/call') continue;
+    let site = '';
+    try {
+      site = new URL(String(call.params?.arguments?.url)).hostname;
+    } catch {
+      // no usable URL: the line keeps an empty host
+    }
+    log({ event: 'not-read', kind: 'refused', reason: 'rate-limited', site, url: site, scope });
+  }
+}
+
+if (ON_VERCEL && !getFetchLogSink()) setFetchLogSink(vercelNotRead);
 
 // `handle` is the shared handler; a test passes one that converts HTML it holds, so no page is fetched.
 export async function handleHosted(args: unknown, handle: typeof handlePageToMarkdown = handlePageToMarkdown) {
@@ -331,8 +392,10 @@ async function withLimit(req: Request): Promise<Response> {
     req.headers.get('x-real-ip')?.trim() ||
     req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
     'unknown';
-  if (limited(ip)) {
+  const refusedBy = limited(ip);
+  if (refusedBy) {
     const body = req.method === 'POST' ? await req.text().catch(() => undefined) : undefined;
+    if (ON_VERCEL) logRateLimited(body, refusedBy);
     const answer = limitAnswer(body, {
       status: 429,
       code: -32000,
@@ -344,7 +407,8 @@ async function withLimit(req: Request): Promise<Response> {
       headers: { 'content-type': 'application/json', 'retry-after': '60', ...CORS_HEADERS },
     });
   }
-  return handleMcp(req);
+  // The call's own store, so that its page writes at most one "not-read" line (vercelNotRead).
+  return asVercelCall(() => handleMcp(req));
 }
 
 export { withLimit as GET, withLimit as POST, withLimit as DELETE, handleOptions as OPTIONS };

@@ -19,7 +19,7 @@
 </head>
 <body>
   <h1>Privacy Policy</h1>
-  <p><em>Service: Page2AI MCP hosted endpoint (<code>page2ai.igorsaevets.com</code>; until the move is complete also <code>page2ai-mcp-remote.vercel.app</code>). Effective: 2026-08-30; updated 2026-12-14 (every field of the application's log lines is named; lines about pages not read also cover a page without readable text and a conversion that failed, and name the AI platform; a request line notes how long a conversion waited; 2026-12-06: log lines also name a site's bot check or sign-in page; 2026-12-05: the Web Bot Auth signature on requests to websites; 2026-12-02: log lines about pages the server could not read).</em></p>
+  <p><em>Service: Page2AI MCP hosted endpoint (<code>page2ai.igorsaevets.com</code>; until the move is complete also <code>page2ai-mcp-remote.vercel.app</code>). Effective: 2026-08-30; updated 2026-12-25 (the lines about pages not read are written on <code>page2ai-mcp-remote.vercel.app</code> too, also for a call its rate limit refused; 2026-12-14: every field of the application's log lines is named; lines about pages not read also cover a page without readable text and a conversion that failed, and name the AI platform; a request line notes how long a conversion waited; 2026-12-06: log lines also name a site's bot check or sign-in page; 2026-12-05: the Web Bot Auth signature on requests to websites; 2026-12-02: log lines about pages the server could not read).</em></p>
 
   <h2>Who operates this</h2>
   <p>
@@ -192,7 +192,15 @@
     <strong>Vercel Inc.</strong> (USA), which keeps its standard operational logs
     (caller's IP address, user agent, request path, timing) under
     <a href="https://vercel.com/legal/privacy-notice">Vercel's privacy notice</a>,
-    on Vercel's schedule.
+    on Vercel's schedule. The application writes one kind of line there itself,
+    into the runtime log Vercel keeps for the function: the line for a page the
+    server could not read, with the fields described above (the page's hostname,
+    never its full URL, and nothing about the client: no client tag, no IP address,
+    no <code>pf</code>). It is also written for a call this address refused because it
+    received too many requests in the last minute: <code>reason</code>
+    <code>rate-limited</code>, with <code>scope</code> <code>ip</code> (one address)
+    or <code>instance</code> (the whole function instance). The operator copies these
+    lines to his own computer as described above, under the same 90-day rule.
   </p>
   <p>
     We do not enrich, <strong>sell or share</strong> these logs or any personal
