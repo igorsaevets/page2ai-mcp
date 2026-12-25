@@ -271,7 +271,7 @@ export const CHATGPT_DESCRIPTION =
   'reference, an article, a README, or a text file such as llms.txt. ' +
   "It returns the page's main content as Markdown, with headings, code blocks with their language, tables and links, " +
   'and without navigation, headers and footers; each panel of a tab group becomes its own `### Tab: {label}` section. ' +
-  'Pass `query` to get only the sections that match it, ranked by relevance. ' +
+  'Pass `query` to get only the sections that match it, in page order, or the whole page when none match. ' +
   'It reads HTML pages and text files only: PDFs, images and JSON are refused. ' +
   'It sends no cookies and runs no page scripts, so a page behind a sign-in or one drawn only by JavaScript comes back ' +
   'as its login page or with no content. ' +
