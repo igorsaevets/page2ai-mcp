@@ -4,6 +4,7 @@
 // endpoint inherits the same SSRF guard, 10MB size cap, timeout enforcement
 // and error mapping as the local stdio server — one source of truth.
 import { createMcpHandler } from 'mcp-handler';
+import type { McpServerOptions } from '@modelcontextprotocol/server';
 import { DEFAULT_UA, getFetchLogSink } from '@page2ai/core';
 import { NO_BODY_MARKER } from '@page2ai/mcp/dist/tools/next-steps.js';
 // The hosted definition is the contract the ChatGPT plugin was reviewed with (a URL only,
@@ -195,6 +196,20 @@ const serverInfoWithMetadata = {
   websiteUrl: SITE_ORIGIN,
 };
 
+// GHSA-46jr-4wx8-v453 (@modelcontextprotocol/server 2.3.0): the SDK caps the array elements and object members it
+// validates in a tools/call's arguments only when the server sets maxToolInputElements, which is off by default
+// («Upgrading alone changes nothing»). The hosted contract is five flat fields, so a real call's arguments count at
+// most five; 1 000 leaves the contract room to grow and refuses arguments padded with thousands of elements before
+// validation and before the URL is fetched (tests/tool-input-limit.test.mts). With today's flat schema such padding
+// costs little even without the cap (measured 2026-12-25: a 2.9 MiB call with 1.5 million array elements in its
+// arguments took about 50-80 ms and 15-20 MiB of heap either way, nearly all of it parsing the body, since the
+// schema validates none of the padding); the cap is for the day a field takes an array or a record, the case the
+// advisory names as the riskiest. mcp-handler 2.1.1 types its options as the SDK's ServerOptions, which lack this
+// McpServer option, and passes every option it does not read itself on to `new McpServer(serverInfo, options)`
+// (initializeMcpApiHandler in its dist/index.mjs): hence the typed object spread into the options below.
+export const MAX_TOOL_INPUT_ELEMENTS = 1_000;
+const mcpServerOptions: McpServerOptions = { maxToolInputElements: MAX_TOOL_INPUT_ELEMENTS };
+
 const mcp = createMcpHandler(
   (server) => {
     server.registerTool(
@@ -212,6 +227,7 @@ const mcp = createMcpHandler(
     serverInfo: serverInfoWithMetadata as { name: string; version: string },
     // Tools-only server: no resources, so no subscription streams to serve.
     maxSubscriptions: 0,
+    ...mcpServerOptions,
   },
 );
 
