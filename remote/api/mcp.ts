@@ -218,7 +218,15 @@ const mcp = createMcpHandler(
 export const CORS_HEADERS = {
   'access-control-allow-origin': '*',
   'access-control-allow-methods': 'GET, POST, DELETE, OPTIONS',
-  'access-control-allow-headers': 'content-type, accept, mcp-session-id, mcp-protocol-version, authorization',
+  // Every POST here is preflighted (content-type: application/json is not CORS-safelisted), and the preflight names
+  // each other header the request carries. The 2026-07-28 Streamable HTTP revision adds Mcp-Method on every request
+  // and Mcp-Name on tools/call (spec, «Standard Request Headers»); before 2026-12-25 this list held neither, so a
+  // browser refused each such request before sending it (tests/cors.test.mts). The SDK client (2.3.1) speaks 2025
+  // unless told otherwise; with versionNegotiation 'auto' it read that refusal of its server/discover probe as a
+  // 2025-era server and fell back to initialize, whose headers were allowed, and pinned to 2026-07-28 it could not
+  // connect. Mcp-Param-{Name} headers are sent only for tool parameters a definition marks with x-mcp-header; none is.
+  'access-control-allow-headers':
+    'content-type, accept, mcp-session-id, mcp-protocol-version, mcp-method, mcp-name, authorization',
   'access-control-expose-headers': 'mcp-session-id, mcp-protocol-version',
   // Tool results are conversions of live pages; a cached reply is a stale page.
   'cache-control': 'no-store',
