@@ -113,6 +113,10 @@ test('rate limit: a batch gives a line per tools/call; other methods, bad JSON a
   assert.deepEqual(got.map((l) => [l.site, l.scope]), [['a.example.com', 'instance'], ['', 'instance']]);
   assert.deepEqual(await lines(() => logRateLimited(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize' }), 'ip')), []);
   assert.deepEqual(await lines(() => logRateLimited('{not json', 'ip')), []);
+  // A tools/call without a usable id is a notification: limitAnswer answers it with no tool result, so no line.
+  const noId = { jsonrpc: '2.0', method: 'tools/call', params: { arguments: { url: 'https://b.example.com/' } } };
+  assert.deepEqual(await lines(() => logRateLimited(JSON.stringify(noId), 'ip')), []);
+  assert.deepEqual(await lines(() => logRateLimited(JSON.stringify({ ...noId, id: null }), 'ip')), []);
   assert.deepEqual(await lines(() => logRateLimited(undefined, 'ip')), []);
 });
 

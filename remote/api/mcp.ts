@@ -194,8 +194,9 @@ export function logRateLimited(body: string | undefined, scope: 'instance' | 'ip
     return;
   }
   for (const m of Array.isArray(message) ? message : [message]) {
-    const call = m as { method?: unknown; params?: { arguments?: { url?: unknown } } } | null;
-    if (call?.method !== 'tools/call') continue;
+    // Only what limitAnswer answers with an isError result: a tools/call that carries a usable id.
+    if (!isRequest(m) || m.method !== 'tools/call') continue;
+    const call = m as { params?: { arguments?: { url?: unknown } } };
     let site = '';
     try {
       site = new URL(String(call.params?.arguments?.url)).hostname;
