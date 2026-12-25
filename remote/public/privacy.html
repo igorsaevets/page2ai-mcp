@@ -19,7 +19,7 @@
 </head>
 <body>
   <h1>Privacy Policy</h1>
-  <p><em>Service: Page2AI MCP hosted endpoint (<code>page2ai.igorsaevets.com</code>; until the move is complete also <code>page2ai-mcp-remote.vercel.app</code>). Effective: 2026-08-30; updated 2026-12-25 (the lines about pages not read are written on <code>page2ai-mcp-remote.vercel.app</code> too, also for a call its rate limit refused; Vercel keeps that log for one day, and the operator copies from it when he reads it; 2026-12-14: every field of the application's log lines is named; lines about pages not read also cover a page without readable text and a conversion that failed, and name the AI platform; a request line notes how long a conversion waited; 2026-12-06: log lines also name a site's bot check or sign-in page; 2026-12-05: the Web Bot Auth signature on requests to websites; 2026-12-02: log lines about pages the server could not read).</em></p>
+  <p><em>Service: Page2AI MCP hosted endpoint (<code>page2ai.igorsaevets.com</code>; until the move is complete also <code>page2ai-mcp-remote.vercel.app</code>). Effective: 2026-08-30; updated 2026-12-25 (the lines about pages not read are written on <code>page2ai-mcp-remote.vercel.app</code> too, also for a call its rate limit refused; Vercel keeps that log for about a month, and the operator copies from it when he reads it; 2026-12-14: every field of the application's log lines is named; lines about pages not read also cover a page without readable text and a conversion that failed, and name the AI platform; a request line notes how long a conversion waited; 2026-12-06: log lines also name a site's bot check or sign-in page; 2026-12-05: the Web Bot Auth signature on requests to websites; 2026-12-02: log lines about pages the server could not read).</em></p>
 
   <h2>Who operates this</h2>
   <p>
@@ -200,9 +200,10 @@
     received too many requests in the last minute: <code>reason</code>
     <code>rate-limited</code>, with <code>scope</code> <code>ip</code> (one address)
     or <code>instance</code> (the whole function instance). Vercel keeps this runtime
-    log for one day. The operator copies these lines from it to his own computer when he
-    reads the log, which is not every day, so a line not copied within that day is gone
-    with the log; each copied line is deleted after 90 days, as above.
+    log for about a month on the current plan (its documentation gives 30 days). The
+    operator copies these lines from it to his own computer when he reads the log; a line
+    he has not copied before Vercel deletes it is gone with the log, and each copied line
+    is deleted after 90 days, as above.
   </p>
   <p>
     We do not enrich, <strong>sell or share</strong> these logs or any personal
