@@ -2,6 +2,7 @@
 // members it validates in a tools/call's arguments only when the server sets maxToolInputElements; the option is off
 // by default, and the advisory says «Upgrading alone changes nothing». api/mcp.ts sets it. Before 2026-12-25 it did
 // not, and the 1 001-element call below reached the shared handler, which went on to resolve its host.
+// Padding outside the arguments: tests/request-limits.test.mts.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { MAX_TOOL_INPUT_ELEMENTS, handleMcp } from '../api/mcp.ts';

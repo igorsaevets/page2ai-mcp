@@ -76,14 +76,7 @@ const HTML_REFUSAL =
 // runs, stripping unknown keys: an `html` never reaches handleHosted, and 0.1.2 answered such
 // a call with a fetch of `url` instead (a check inside the handler saw nothing, T170). So it is
 // refused on the raw JSON-RPC message, and the schema the plugin was approved with stays as it is.
-async function refuseHtml(req: Request): Promise<Response | null> {
-  if (req.method !== 'POST') return null;
-  let message: unknown;
-  try {
-    message = await req.clone().json();
-  } catch {
-    return null;
-  }
+function refuseHtml(message: unknown): Response | null {
   const call = message as { id?: unknown; method?: unknown; params?: { arguments?: unknown } } | null;
   const args = call?.params?.arguments;
   if (call?.method !== 'tools/call' || args === null || typeof args !== 'object' || !('html' in args)) return null;
@@ -207,6 +200,7 @@ const serverInfoWithMetadata = {
 // advisory names as the riskiest. mcp-handler 2.1.1 types its options as the SDK's ServerOptions, which lack this
 // McpServer option, and passes every option it does not read itself on to `new McpServer(serverInfo, options)`
 // (initializeMcpApiHandler in its dist/index.mjs): hence the typed object spread into the options below.
+// The cap counts the arguments only: MAX_BODY_BYTES and MAX_MESSAGE_ELEMENTS further down cap the rest of a request.
 export const MAX_TOOL_INPUT_ELEMENTS = 1_000;
 const mcpServerOptions: McpServerOptions = { maxToolInputElements: MAX_TOOL_INPUT_ELEMENTS };
 
@@ -278,9 +272,127 @@ function forbiddenOrigin(): Response {
   );
 }
 
+// --- request limits, before any validation (GHSA-46jr-4wx8-v453) -----------------------------------------------
+// The advisory asks for a request size limit as well as maxToolInputElements, which counts tool arguments only: «the
+// size limit covers everything else». The SDK's own limit (maxRequestBodySize, 4 MiB by default) misses what matters
+// here: mcp-handler 2.1.1 does not forward it, and it parses each JSON body sent as application/json itself and hands
+// the SDK the parsed message, which the SDK then takes without reading the request; the SDK reads, and caps, only a
+// body mcp-handler did not parse. The container caps bodies in server.mts (readBody, 1 MiB); the Vercel function had
+// only the platform's 4.5 MB. Outside the arguments the SDK validates the 2026-07-28 _meta envelope as recursive
+// JSON: measured 2026-12-25 with SDK 2.3.1 on Node 22 and 26, a 4 MiB tools/call padded with {} under _meta's
+// clientCapabilities.experimental held the event loop for 2.9-4.3 s and took 350-400 MiB of heap, and a 0.94 MiB
+// one, under the container's cap, 0.6-0.8 s and about 100 MiB; each then went on to fetch its URL
+// (tests/request-limits.test.mts). With the limits below the first is refused in under 10 ms, before it is parsed,
+// and the second in under 70 ms with about 22 MiB. So:
+// - the Vercel function refuses a body over MAX_BODY_BYTES before parsing it, with the container's answer: 413 and a
+//   JSON-RPC error with a null id (capBody, from withLimit). PAGE2AI_MAX_BODY_BYTES sets it as it sets the container's,
+//   1 MiB by default; a value that is not an integer of at least 1024 falls back to that here, as
+//   PAGE2AI_MAX_TIMEOUT_MS falls back to its default, where the container refuses to start;
+// - both hosts refuse a message holding more than MAX_MESSAGE_ELEMENTS array elements and object members, wherever
+//   they are, before the SDK sees it (handleMcp): a tools/call gets a tool result with isError and any other request
+//   a JSON-RPC error at 400, each with its own id, as limitAnswer answers. A real message holds a few dozen.
+const BODY_OVERRIDE = Number(process.env.PAGE2AI_MAX_BODY_BYTES);
+export const MAX_BODY_BYTES = Number.isInteger(BODY_OVERRIDE) && BODY_OVERRIDE >= 1024 ? BODY_OVERRIDE : 1024 * 1024;
+export const MAX_MESSAGE_ELEMENTS = 10_000;
+
+// Facts only (BL-70): what refused the call and why.
+const TOO_MANY_ELEMENTS: LimitRefusal = {
+  status: 400,
+  code: -32600,
+  message: `Request refused: it holds more than ${MAX_MESSAGE_ELEMENTS} array elements and object members.`,
+  toolText:
+    `Page2AI's hosted endpoint refused this call: the request holds more than ${MAX_MESSAGE_ELEMENTS} array ` +
+    'elements and object members, and a call of this tool holds a few dozen.',
+};
+
+/** Array elements and object members anywhere in a parsed JSON value, counted up to `max` + 1. */
+function elementCount(value: unknown, max: number): number {
+  let count = 0;
+  const stack: unknown[] = [value];
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (node === null || typeof node !== 'object') continue;
+    if (Array.isArray(node)) {
+      for (const child of node) {
+        if (++count > max) return count;
+        if (child !== null && typeof child === 'object') stack.push(child);
+      }
+    } else {
+      for (const key in node) {
+        if (!Object.prototype.hasOwnProperty.call(node, key)) continue;
+        if (++count > max) return count;
+        const child = (node as Record<string, unknown>)[key];
+        if (child !== null && typeof child === 'object') stack.push(child);
+      }
+    }
+  }
+  return count;
+}
+
+// The element cap and the html refusal, on the one parse of a POST body this module makes before mcp-handler's
+// own. A body that does not parse goes on to the SDK, which answers it.
+async function refuseEarly(req: Request): Promise<Response | null> {
+  if (req.method !== 'POST') return null;
+  let message: unknown;
+  try {
+    message = await req.clone().json();
+  } catch {
+    return null;
+  }
+  if (elementCount(message, MAX_MESSAGE_ELEMENTS) > MAX_MESSAGE_ELEMENTS) {
+    const answer = answerRefused(message, TOO_MANY_ELEMENTS);
+    return new Response(answer.body, {
+      status: answer.status,
+      headers: { 'content-type': 'application/json', ...CORS_HEADERS },
+    });
+  }
+  return refuseHtml(message);
+}
+
+const jsonRpcError = (status: number, code: number, message: string): Response =>
+  new Response(JSON.stringify({ jsonrpc: '2.0', error: { code, message }, id: null }), {
+    status,
+    headers: { 'content-type': 'application/json', ...CORS_HEADERS },
+  });
+
+// The Vercel function's body cap (the container's is readBody in server.mts). A POST body is read once, and only
+// until more than MAX_BODY_BYTES of it have arrived: a declared Content-Length over the cap is refused unread, and any
+// other body at that point, with the container's answer (413, a JSON-RPC error with a null id). A body that stops
+// arriving midway gets the SDK's answer to an unreadable one. The request goes on rebuilt around the bytes read.
+async function capBody(req: Request): Promise<Request | Response> {
+  if (req.method !== 'POST' || req.body === null) return req;
+  const tooLarge = () => jsonRpcError(413, -32600, `Request body too large (max ${MAX_BODY_BYTES} bytes).`);
+  const declared = Number(req.headers.get('content-length') ?? '');
+  if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) return tooLarge();
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let received = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      received += value.byteLength;
+      if (received > MAX_BODY_BYTES) {
+        reader.cancel().catch(() => {});
+        return tooLarge();
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return jsonRpcError(400, -32700, 'Parse error: the request body could not be read');
+  }
+  const bytes = new Uint8Array(received);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new Request(req, { body: bytes });
+}
+
 export async function handleMcp(req: Request): Promise<Response> {
   if (!originAllowed(req.headers.get('origin'))) return forbiddenOrigin();
-  const refusal = await refuseHtml(req);
+  const refusal = await refuseEarly(req);
   if (refusal) return refusal;
   const response = await mcp(req);
   const headers = new Headers(response.headers);
@@ -319,16 +431,21 @@ const isRequest = (m: unknown): m is RequestLike => {
 };
 
 export function limitAnswer(body: string | undefined, refusal: LimitRefusal): { status: number; body: string } {
-  const bare = {
-    status: refusal.status,
-    body: JSON.stringify({ jsonrpc: '2.0', error: { code: refusal.code, message: refusal.message }, id: null }),
-  };
   let message: unknown;
   try {
     message = body === undefined ? undefined : JSON.parse(body);
   } catch {
-    return bare;
+    message = undefined;
   }
+  return answerRefused(message, refusal);
+}
+
+/** limitAnswer for a body parsed already; undefined stands for none, or one that did not parse. */
+function answerRefused(message: unknown, refusal: LimitRefusal): { status: number; body: string } {
+  const bare = {
+    status: refusal.status,
+    body: JSON.stringify({ jsonrpc: '2.0', error: { code: refusal.code, message: refusal.message }, id: null }),
+  };
   const batch = Array.isArray(message);
   const requests = (batch ? (message as unknown[]) : [message]).filter(isRequest);
   if (requests.length === 0) return bare;
@@ -345,9 +462,12 @@ const RATE_LIMITED_TOOL_TEXT =
   "Page2AI's hosted endpoint refused this call: it received too many requests in the last minute. " +
   'It accepts calls again in about a minute.';
 
-async function withLimit(req: Request): Promise<Response> {
+async function withLimit(incoming: Request): Promise<Response> {
   // Refused before it counts against the limit, as before handleMcp was split out.
-  if (!originAllowed(req.headers.get('origin'))) return forbiddenOrigin();
+  if (!originAllowed(incoming.headers.get('origin'))) return forbiddenOrigin();
+  // So is an oversized body, as the container reads its body (readBody) before its limiter.
+  const req = await capBody(incoming);
+  if (req instanceof Response) return req;
   // x-real-ip is set by Vercel from the TCP connection and is not client-
   // spoofable; x-forwarded-for's leftmost entry is the documented fallback.
   // If a proxy ever fronts this deployment, switch to x-vercel-forwarded-for.
