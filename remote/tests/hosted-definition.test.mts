@@ -41,9 +41,9 @@ test('Vercel lists the ChatGPT description, the container the published copy; no
   assert.equal(hostedToolConfig(true).inputSchema, hostedToolConfig(false).inputSchema);
 });
 
-test('the ChatGPT description (c1019bbc253c, 931 chars) says when to use the tool and what it refuses, and names no other tool', () => {
+test('the ChatGPT description (eaf1100907c8, 946 chars) says when to use the tool and what it refuses, and names no other tool', () => {
   const d = CHATGPT_DESCRIPTION;
-  assert.deepEqual([sha12(d), d.length], ['c1019bbc253c', 931]);
+  assert.deepEqual([sha12(d), d.length], ['eaf1100907c8', 946]);
   assert.match(d, /^Use this when you need the content of a specific public web page and have its URL/);
   // `query` keeps the matching sections in page order, and a query that matches nothing returns the whole page
   // (@page2ai/mcp querySections and partOf; Copilot's note on PR #127): no claim of a relevance order.
@@ -51,7 +51,8 @@ test('the ChatGPT description (c1019bbc253c, 931 chars) says when to use the too
   assert.doesNotMatch(d, /ranked|relevance/i);
   assert.match(d, /PDFs, images and JSON are refused\./);
   assert.match(d, /honors robots\.txt/);
-  assert.match(d, /waits at most 20 seconds for a page\./);
+  // The 20 s is the page's own timer; core reads robots.txt and waits for the host before it starts (Codex, T407).
+  assert.match(d, /gives up on a page that takes more than 20 seconds\./);
   assert.match(d, /a guessed URL often does not exist\.$/);
   // No other tool, product or comparison, and no implementation names (OpenAI 3.4 / 6.1, Anthropic 2.D-E, Google).
   assert.doesNotMatch(d, /browser|web search|search tool|ChatGPT|OpenAI|Claude|Gemini|instead|rather than|prefer|fall ?back|\bfails?\b|linkedom|BM25/i);

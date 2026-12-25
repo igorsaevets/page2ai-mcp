@@ -146,7 +146,9 @@
     headers that name a refusal: <code>server</code>, <code>content-type</code>,
     <code>retry-after</code>, <code>cf-mitigated</code>,
     <code>x-amzn-waf-action</code>, <code>x-datadome</code>,
-    <code>www-authenticate</code>); <code data-log-key="elapsed_ms">elapsed_ms</code>;
+    <code>www-authenticate</code>; and, when a server labels its text as written for AI
+    clients, the headers that carry that label: <code>x-human-access</code>,
+    <code>x-content-audience</code>, <code>x-content-type</code>); <code data-log-key="elapsed_ms">elapsed_ms</code>;
     <code data-log-key="user_agent">user_agent</code> (this service's own user agent);
     <code data-log-key="core">core</code> (the version of its conversion
     library); and <code>pf</code>, the AI platform the request came from, as on the

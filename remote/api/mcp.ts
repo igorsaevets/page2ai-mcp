@@ -275,8 +275,8 @@ export const CHATGPT_DESCRIPTION =
   'It reads HTML pages and text files only: PDFs, images and JSON are refused. ' +
   'It sends no cookies and runs no page scripts, so a page behind a sign-in or one drawn only by JavaScript comes back ' +
   'as its login page or with no content. ' +
-  'It honors robots.txt, which disallows it on many social and search sites, and waits at most ' +
-  `${Math.ceil(HOSTED_MAX_TIMEOUT_MS / 1000)} seconds for a page. ` +
+  'It honors robots.txt, which disallows it on many social and search sites, and gives up on a page that takes ' +
+  `more than ${Math.ceil(HOSTED_MAX_TIMEOUT_MS / 1000)} seconds. ` +
   'Pass the URL exactly as it was given or linked: a guessed URL often does not exist.';
 
 /** The tool as an origin lists it: Vercel (the ChatGPT plugin) with CHATGPT_DESCRIPTION, the container as published. */
