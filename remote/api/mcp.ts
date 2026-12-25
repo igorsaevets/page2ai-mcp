@@ -10,8 +10,9 @@ import { NO_BODY_MARKER } from '@page2ai/mcp/dist/tools/next-steps.js';
 // The hosted definition is the contract the ChatGPT plugin was reviewed with (a URL only,
 // no Agent Bridge); the local server's own definition also takes `html` and names the bridge.
 // Since @page2ai/mcp 0.11.0 the published copy carries the two changes the Claude directory's connector review
-// asked for (`annotations.title`; no sentence naming another tool), which this file patched in from T293 to T359;
-// tests/hosted-definition.test.mts pins the listed description to the src copy's sha (777959437edc).
+// asked for (`annotations.title`; no sentence naming another tool), which this file patched in from T293 to T359.
+// Since T407 the Vercel deployment (the ChatGPT plugin's server) lists its own description, CHATGPT_DESCRIPTION below;
+// the container lists the published copy. tests/hosted-definition.test.mts pins both.
 import {
   pageToMarkdownHostedDefinition,
   pageToMarkdownHostedInputSchema,
@@ -257,16 +258,42 @@ const serverInfoWithMetadata = {
   websiteUrl: SITE_ORIGIN,
 };
 
+// T407 (2026-12-25): the description the ChatGPT plugin's server lists. OpenAI rescans the published server and
+// replaces a tool's definition once the changed one passes its automated checks; until then the previous one stays
+// live (developers.openai.com/plugins/deploy/app-review, «Continuous review and tool updates»). It says when to use the
+// tool, what comes back and what this endpoint refuses, and names no other tool or product and compares with none
+// (OpenAI's plugin guidelines 3.4, 6.1 and 6.2a; Anthropic's directory policy 2.D-E; Google's connected-apps policy).
+// Only this deployment lists it: the container serves the Claude and Gemini directories, which take a description
+// change by their own process (Anthropic asks to be told of one, policy 3.H; Google snapshots an app's tools at
+// registration), so it keeps the published copy until that is done. The wait follows HOSTED_MAX_TIMEOUT_MS.
+export const CHATGPT_DESCRIPTION =
+  'Use this when you need the content of a specific public web page and have its URL: documentation, an API ' +
+  'reference, an article, a README, or a text file such as llms.txt. ' +
+  "It returns the page's main content as Markdown, with headings, code blocks with their language, tables and links, " +
+  'and without navigation, headers and footers; each panel of a tab group becomes its own `### Tab: {label}` section. ' +
+  'Pass `query` to get only the sections that match it, ranked by relevance. ' +
+  'It reads HTML pages and text files only: PDFs, images and JSON are refused. ' +
+  'It sends no cookies and runs no page scripts, so a page behind a sign-in or one drawn only by JavaScript comes back ' +
+  'as its login page or with no content. ' +
+  'It honors robots.txt, which disallows it on many social and search sites, and waits at most ' +
+  `${Math.ceil(HOSTED_MAX_TIMEOUT_MS / 1000)} seconds for a page. ` +
+  'Pass the URL exactly as it was given or linked: a guessed URL often does not exist.';
+
+/** The tool as an origin lists it: Vercel (the ChatGPT plugin) with CHATGPT_DESCRIPTION, the container as published. */
+export function hostedToolConfig(onVercel: boolean) {
+  return {
+    title: pageToMarkdownHostedDefinition.title,
+    description: onVercel ? CHATGPT_DESCRIPTION : pageToMarkdownHostedDefinition.description,
+    inputSchema: pageToMarkdownHostedInputSchema,
+    annotations: pageToMarkdownHostedDefinition.annotations,
+  };
+}
+
 const mcp = createMcpHandler(
   (server) => {
     server.registerTool(
       pageToMarkdownHostedDefinition.name,
-      {
-        title: pageToMarkdownHostedDefinition.title,
-        description: pageToMarkdownHostedDefinition.description,
-        inputSchema: pageToMarkdownHostedInputSchema,
-        annotations: pageToMarkdownHostedDefinition.annotations,
-      },
+      hostedToolConfig(ON_VERCEL),
       async (args) => handleHosted(args),
     );
   },
