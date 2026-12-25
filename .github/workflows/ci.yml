@@ -33,8 +33,11 @@ jobs:
       # warning on the Node 20 leg. The leg stays: it is the minimum runtime (set by
       # undici 7 via @page2ai/core). Node 20 reached end of life on 2026-04-30; when
       # Vitest stops running on 20, raise engines.node rather than pinning Vitest back.
+      #
+      # 26 has been the Active LTS line since 2026-10-28, the newest runtime a consumer of
+      # ">=20.18.1" can run this server on; until 2026-12-25 no leg ran it.
       matrix:
-        node: [20, 22, 24]
+        node: [20, 22, 24, 26]
 
     steps:
       - name: Checkout
@@ -93,21 +96,30 @@ jobs:
     # The root `npm test` excludes remote/**, so until T388 nothing ran them on a push or a pull request; among
     # them is tests/log-keys-policy.test.mts, which fails when the server logs a field privacy.html does not name
     # (P2A-108). Node 24 is what the container runs (remote/Dockerfile NODE_IMAGE) and type-strips server.mts.
-    name: remote (Node 24)
+    # Node 26 is what Vercel builds the function on: remote/package.json's engines.node ">=20.18.1" overrides the
+    # project setting and allows 26, and Vercel's changelog of 2026-10-29 («Node.js 26 LTS is now Generally Available
+    # on Vercel») says a project whose engines.node allows 26, "such as >=20", builds on 26 at its next deployment.
+    # Until 2026-12-25 only 24 ran here.
+    name: remote (Node ${{ matrix.node }})
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
       run:
         working-directory: remote
 
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [24, 26]
+
     steps:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Setup Node.js 24
+      - name: Setup Node.js ${{ matrix.node }}
         uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version: ${{ matrix.node }}
           cache: npm
           cache-dependency-path: remote/package-lock.json
 
