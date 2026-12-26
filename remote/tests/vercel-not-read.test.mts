@@ -68,8 +68,11 @@ test('a page a site refused gives one not-read line: host only, every field name
   assert.deepEqual(Object.keys(l).filter((k) => !policy.has(k)), []);
 });
 
-test('our own address policy writes nothing: blocked-address', async () => {
+// Since T410 the call's line comes from logUnnamedError, without the host (tests/vercel-failed-calls.test.mts): core's
+// entry, which names the internal target, is still not written.
+test("our own address policy: core's blocked-address entry is not written", async () => {
   assert.deepEqual(await lines(() => vercelNotRead(entry({ reason: 'blocked-address' }))), []);
+  assert.deepEqual(await lines(() => asVercelCall(() => vercelNotRead(entry({ reason: 'blocked-address' })))), []);
 });
 
 test('one call writes one line: the handler reason after core has written one is dropped', async () => {

@@ -20,7 +20,14 @@ author (on Vercel, and on a container host behind Cloudflare). The local variant
 ## Layout
 
 - `api/mcp.ts` — the Vercel function: `createMcpHandler` (mcp-handler 2.x,
-  stateless Streamable HTTP, no Redis) + in-code per-IP rate limiter and a 1 MiB body cap.
+  stateless Streamable HTTP, no Redis) + in-code per-IP rate limiter and a 1 MiB body cap. It writes the
+  container's `"event":"not-read"` line itself (P2A-147), one per failed `tools/call`, also for a call the
+  MCP SDK or the function refuses before a page is read (BL-117): `invalid-arguments` (with `field` and
+  `issue`, never the value), `argument-elements`, `bad-call`, `unknown-tool`, `not-http` (with `scheme`),
+  `blocked-address`, `html-argument`, `several-tool-calls`, `request-depth`, `request-elements`,
+  `request-too-large`, `request-unreadable`, `rate-limited`, `tool-error`; host only, none where the call
+  named no web page's address or one our address policy refuses (`tests/vercel-failed-calls.test.mts`,
+  `tests/vercel-failed-calls-helpers.test.mts`, `tests/vercel-not-read.test.mts`).
 - `server.mts` — the same handler as one long-lived Node process for a container (`Dockerfile`):
   `/api/mcp`, the static pages, `/healthz`; a 1 MiB body cap; per-client and global rate limits and a
   cap on conversions running at once (`lib/limits.mts`, `tests/limits.test.mts`), where a call that

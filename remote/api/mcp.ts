@@ -178,10 +178,17 @@ function logNotReadByHandler(url: string, result: { isError?: boolean; content: 
 // never sets VERCEL and keeps its own sink, set after this module loads.
 const ON_VERCEL = process.env.VERCEL === '1';
 const HANDLER_REASONS: ReadonlySet<string> = new Set(['no-text', 'unexpected']);
-interface VercelCall { logged: boolean }
+interface VercelCall {
+  /** A "not-read" line was written for this request. */
+  logged: boolean;
+  /** Core refused the page by our own address policy (blocked-address), which writes no line of its own. */
+  blocked: boolean;
+  /** The arguments of the request's tools/call, as sent: the SDK's own tool errors are classified from them. */
+  args?: unknown;
+}
 const vercelCall = new AsyncLocalStorage<VercelCall>();
 /** Runs one request as one call: the pages it fetches write at most one "not-read" line between them. */
-export const asVercelCall = <T>(fn: () => T): T => vercelCall.run({ logged: false }, fn);
+export const asVercelCall = <T>(fn: () => T): T => vercelCall.run({ logged: false, blocked: false }, fn);
 
 // console.log, the output Vercel documents as a function's runtime log (docs: Vercel MCP tools, get_runtime_logs).
 const log = (entry: Record<string, unknown>): void => {
@@ -190,8 +197,13 @@ const log = (entry: Record<string, unknown>): void => {
 
 /** The sink this function sets on Vercel: one "not-read" line per call, host names only. */
 export function vercelNotRead(e: FetchLogEntry): void {
-  // Our own address policy (the SSRF guard, the port rule) is no site's refusal, and its targets are internal.
-  if (e.reason === 'blocked-address') return;
+  // Our own address policy (the SSRF guard, the port rule) is no site's refusal, and its targets are internal: core's
+  // entry is not written. The call is marked, and logUnnamedError writes its line without the host (T410).
+  if (e.reason === 'blocked-address') {
+    const blocked = vercelCall.getStore();
+    if (blocked) blocked.blocked = true;
+    return;
+  }
   const call = vercelCall.getStore();
   if (call) {
     if (HANDLER_REASONS.has(e.reason) && call.logged) return;
@@ -200,8 +212,15 @@ export function vercelNotRead(e: FetchLogEntry): void {
   log({ event: 'not-read', ...hostOnlyEntry(e) });
 }
 
-/** One line per tools/call in a body that a rate limit refused: the host of its `url` and the limit's scope. */
-export function logRateLimited(body: string | undefined, scope: 'instance' | 'ip'): void {
+/**
+ * One line per tools/call in a body that a rate limit refused: the host of its `url` and the limit's scope. A POST
+ * whose body was not read (over REFUSAL_PARSE_MAX) gets one line with no host, since what it held is not known (T410).
+ */
+export function logRateLimited(body: string | undefined, scope: 'instance' | 'ip', unread = false): void {
+  if (unread) {
+    log({ event: 'not-read', kind: 'refused', reason: 'rate-limited', site: '', url: '', scope });
+    return;
+  }
   let message: unknown;
   try {
     message = body === undefined ? undefined : JSON.parse(body);
@@ -223,6 +242,171 @@ export function logRateLimited(body: string | undefined, scope: 'instance' | 'ip
   }
 }
 
+// --- every other failed tools/call, on Vercel (BL-117, T410) ----------------------------------------------------------
+// OpenAI's plugin dashboard counts as an error every tools/call that fails: a result with isError, at HTTP 200 too, and
+// a call that failed in any other way (developers.openai.com/plugins/deploy/analytics, read 2026-12-26). Until T410 only
+// the pages core logged, the handler's no-text and unexpected, and the rate limit wrote a line here: on 2026-12-26 at
+// 09:04:07Z a call with {"url":"example.com"} got the SDK's «Input validation error» and left nothing. Now each failed
+// tools/call writes one "not-read" line (one per request, as above; `kind` refused when this server refused the call,
+// failed when it broke), at the place that decides the answer:
+// - the SDK's own tool errors (McpServer makes them isError results: arguments its input schema refuses, its element
+//   cap on arguments, a handler that throws): logSdkToolErrors, on each request's server;
+// - a tools/call the SDK answers with a JSON-RPC error instead (no params or no name, arguments that are no object,
+//   another tool's name): noteToolCall, on the parsed request before the SDK sees it;
+// - this module's refusals of a message (the element and depth caps, more than one tools/call, `html`): logRefusedCalls;
+//   a body over MAX_BODY_BYTES or one that could not be read: logUnreadRequest (no tools/call can be seen in either,
+//   so each POST refused there gets a line; the rate limit counted it first, so their number stays bounded);
+// - a result the handler returned with isError that no line names yet (our address policy, an address that is no web
+//   page's, anything else): logUnnamedError.
+// Host names only, as above, and none where the address is no web page's (not-http) or one our address policy keeps out
+// (blocked-address); for refused arguments, which one (`field`, a name from the tool's own schema) and how it failed
+// (`issue`, zod's issue code), never a value. public/privacy.html names every field.
+const ARG_FIELDS: ReadonlySet<string> = new Set(Object.keys(pageToMarkdownHostedInputSchema.shape));
+const ISSUE_CODES: ReadonlySet<string> = new Set([
+  'invalid_type', 'too_big', 'too_small', 'invalid_format', 'invalid_value', 'unrecognized_keys', 'invalid_union',
+  'invalid_key', 'invalid_element', 'not_multiple_of', 'custom',
+]);
+// The scheme of an address that is no web page's, from this list only, so that no other text of it reaches the line.
+const SCHEMES: ReadonlySet<string> = new Set([
+  'file', 'ftp', 'ftps', 'sftp', 'data', 'javascript', 'about', 'blob', 'chrome', 'chrome-extension', 'edge',
+  'view-source', 'ws', 'wss', 'mailto', 'tel', 'ssh', 'git', 'smb', 'vscode',
+]);
+
+/** The hostname of an http or https address; '' for anything else. */
+const webHost = (url: unknown): string => {
+  if (typeof url !== 'string') return '';
+  try {
+    const u = new URL(url);
+    return u.protocol === 'http:' || u.protocol === 'https:' ? u.hostname : '';
+  } catch {
+    return '';
+  }
+};
+
+const urlOf = (args: unknown): unknown =>
+  args !== null && typeof args === 'object' ? (args as { url?: unknown }).url : undefined;
+
+/** The one line of a failed tools/call; marks the request as logged. */
+function failedCallLine(
+  kind: 'refused' | 'failed', reason: string, site: string, field?: string, issue?: string, scheme?: string,
+): void {
+  const call = vercelCall.getStore();
+  if (call) call.logged = true;
+  log({ event: 'not-read', kind, reason, site, url: site, field, issue, scheme });
+}
+
+/** Which argument the hosted contract refuses and how: a field of its schema and zod's issue code; null when it passes. */
+export function argumentIssue(args: unknown): { field: string; issue: string } | null {
+  const parsed = pageToMarkdownHostedInputSchema.safeParse(args ?? {});
+  if (parsed.success) return null;
+  const first = parsed.error.issues[0];
+  const top = first?.path[0];
+  return {
+    field: typeof top === 'string' && ARG_FIELDS.has(top) ? top : '(arguments)',
+    issue: first !== undefined && ISSUE_CODES.has(first.code) ? first.code : 'other',
+  };
+}
+
+/** A tools/call whose arguments the contract refuses: which argument and how; the host only when `url` itself passed. */
+export function logInvalidArguments(args: unknown): void {
+  const found = argumentIssue(args) ?? { field: '(arguments)', issue: 'other' };
+  const site = found.field === 'url' ? '' : webHost(urlOf(args));
+  failedCallLine('refused', 'invalid-arguments', site, found.field, found.issue);
+}
+
+// The SDK's text for its element cap on tool arguments (@modelcontextprotocol/server 2.3.1, validateToolInput);
+// tests/vercel-failed-calls.test.mts sends such a call through the SDK, so a changed text fails there.
+const SDK_ELEMENT_CAP = /arguments contain more than the maximum of \d+ elements/;
+
+/**
+ * The SDK makes every tool error of its own in McpServer's createToolError (2.3.1: arguments its input schema or its
+ * element cap refuses, a handler that threw; `private` in its types, a plain method at run time). On Vercel each
+ * request's server gets a wrapper that writes the call's line, unless one was written, and returns the SDK's result.
+ * A server without the method is left as it is (tests/vercel-failed-calls.test.mts fails then).
+ */
+export function logSdkToolErrors(server: object): void {
+  const target = server as { createToolError?: (message: string) => unknown };
+  const create = target.createToolError;
+  if (typeof create !== 'function') return;
+  target.createToolError = (message: string) => {
+    const call = vercelCall.getStore();
+    if (call !== undefined && !call.logged) {
+      if (SDK_ELEMENT_CAP.test(String(message))) failedCallLine('refused', 'argument-elements', webHost(urlOf(call.args)));
+      else if (argumentIssue(call.args)) logInvalidArguments(call.args);
+      else failedCallLine('failed', 'tool-error', webHost(urlOf(call.args)));
+    }
+    return create.call(server, message);
+  };
+}
+
+/**
+ * Before the SDK sees a request: keeps its tools/call's arguments for logSdkToolErrors, and writes the line of a
+ * tools/call the SDK answers with a JSON-RPC error, not a tool result (measured 2026-12-26 with SDK 2.3.1: -32602 for no
+ * params, no name, and arguments that are null, a string or an array; «Tool … not found» for another tool's name).
+ */
+export function noteToolCall(message: unknown): void {
+  const tc = answeredRequests(message).find((m) => m.method === 'tools/call') as { params?: unknown } | undefined;
+  if (tc === undefined) return;
+  const params = tc.params !== null && typeof tc.params === 'object' && !Array.isArray(tc.params)
+    ? (tc.params as { name?: unknown; arguments?: unknown })
+    : undefined;
+  const args = params?.arguments;
+  const call = vercelCall.getStore();
+  if (call) call.args = args;
+  const argsShaped = args === undefined || (args !== null && typeof args === 'object' && !Array.isArray(args));
+  if (params === undefined || typeof params.name !== 'string' || !argsShaped) {
+    failedCallLine('refused', 'bad-call', '');
+  } else if (params.name !== pageToMarkdownHostedDefinition.name) {
+    failedCallLine('refused', 'unknown-tool', webHost(urlOf(args)));
+  }
+}
+
+/** A line for each tools/call that a refusal of this module answers with an isError result: the host of its url. */
+export function logRefusedCalls(message: unknown, reason: string): void {
+  for (const m of answeredRequests(message)) {
+    if (m.method !== 'tools/call') continue;
+    failedCallLine('refused', reason, webHost(urlOf((m as { params?: { arguments?: unknown } }).params?.arguments)));
+  }
+}
+
+/** The body cap's answers (capBody): a body over MAX_BODY_BYTES (413) or one that could not be read; no host is known. */
+export function logUnreadRequest(status: number): void {
+  if (status === 413) failedCallLine('refused', 'request-too-large', '');
+  else failedCallLine('failed', 'request-unreadable', '');
+}
+
+// The shared handler's answer to an address our address policy refuses (@page2ai/mcp 0.13.1, SsrfBlockedError), read
+// beside the mark vercelNotRead leaves, so that a refusal made before core's fetch log is not named a tool error with
+// the internal host in it.
+const SSRF_REFUSAL = 'URL blocked by SSRF guard';
+
+/**
+ * A result the handler returned with isError that no line names yet: our address policy (no host), an address that is
+ * no web page's (its scheme from SCHEMES, no host), or anything else (the host). It needs the call's store: without one
+ * nothing tells whether core has written the line.
+ */
+export function logUnnamedError(url: string, result: { isError?: boolean; content: ContentBlock[] }): void {
+  const call = vercelCall.getStore();
+  if (!result.isError || call === undefined || call.logged) return;
+  const first = result.content.find((b): b is TextBlock => b.type === 'text' && typeof b.text === 'string');
+  if (call.blocked || first?.text.startsWith(SSRF_REFUSAL)) {
+    failedCallLine('refused', 'blocked-address', '');
+    return;
+  }
+  let protocol = '';
+  try {
+    protocol = new URL(url).protocol;
+  } catch {
+    // the schema lets no such url through
+  }
+  if (protocol !== 'http:' && protocol !== 'https:') {
+    const name = protocol.replace(/:$/, '').toLowerCase();
+    failedCallLine('refused', 'not-http', '', undefined, undefined, SCHEMES.has(name) ? name : 'other');
+    return;
+  }
+  failedCallLine('failed', 'tool-error', webHost(url));
+}
+
 if (ON_VERCEL && !getFetchLogSink()) setFetchLogSink(vercelNotRead);
 
 // `handle` is the shared handler; a test passes one that converts HTML it holds, so no page is fetched.
@@ -231,6 +415,8 @@ export async function handleHosted(args: unknown, handle: typeof handlePageToMar
   // shared handler, which would accept it.
   const parsed = pageToMarkdownHostedInputSchema.safeParse(args);
   if (!parsed.success) {
+    // The SDK checked the same schema first, so this is a fallback; its line, like every line below, on Vercel only.
+    if (ON_VERCEL && !vercelCall.getStore()?.logged) logInvalidArguments(args);
     const msg = parsed.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`).join('; ');
     return { isError: true, content: [{ type: 'text' as const, text: `Invalid input: ${msg}` }] };
   }
@@ -238,11 +424,13 @@ export async function handleHosted(args: unknown, handle: typeof handlePageToMar
   if (parsed.data.timeout_ms <= HOSTED_MAX_TIMEOUT_MS) {
     const result = await handle(parsed.data);
     logNotReadByHandler(parsed.data.url, result, started);
+    if (ON_VERCEL) logUnnamedError(parsed.data.url, result);
     return oneTextBlock(result);
   }
   const requested = parsed.data.timeout_ms;
   const result = await handle({ ...parsed.data, timeout_ms: HOSTED_MAX_TIMEOUT_MS });
   logNotReadByHandler(parsed.data.url, result, started);
+  if (ON_VERCEL) logUnnamedError(parsed.data.url, result);
   const first = result.content[0];
   if (result.isError && first?.type === 'text' && first.text.startsWith('Fetch timed out after')) {
     const note =
@@ -321,6 +509,8 @@ export function hostedToolConfig(onVercel: boolean) {
 
 const mcp = createMcpHandler(
   (server) => {
+    // mcp-handler 2.1.1 builds a new McpServer for each request and passes it here, so each one gets the wrapper.
+    if (ON_VERCEL) logSdkToolErrors(server);
     server.registerTool(
       pageToMarkdownHostedDefinition.name,
       hostedToolConfig(ON_VERCEL),
@@ -493,15 +683,21 @@ const refused = (message: unknown, refusal: LimitRefusal): Response => {
  * only inside handleMcp, after the gate); handleMcp runs it again on both hosts.
  */
 export function refuseMessage(message: unknown): Response | null {
+  return earlyRefusal(message)?.response ?? null;
+}
+
+/** refuseMessage with the reason its line names on Vercel (logRefusedCalls). */
+function earlyRefusal(message: unknown): { reason: string; response: Response } | null {
   const shape = brokenShape(message);
-  if (shape) return refused(message, shape);
+  if (shape) return { reason: shape === TOO_DEEP ? 'request-depth' : 'request-elements', response: refused(message, shape) };
   const toolCalls = toolCallsIn(message);
-  if (toolCalls > 1) return refused(message, tooManyToolCalls(toolCalls));
-  return refuseHtml(message);
+  if (toolCalls > 1) return { reason: 'several-tool-calls', response: refused(message, tooManyToolCalls(toolCalls)) };
+  const html = refuseHtml(message);
+  return html ? { reason: 'html-argument', response: html } : null;
 }
 
 // refuseMessage on the one parse of a POST body this module makes before mcp-handler's own. A body that does not
-// parse goes on to the SDK, which answers it.
+// parse goes on to the SDK, which answers it with a parse error: no tools/call can be seen in it, so it has no line.
 async function refuseEarly(req: Request): Promise<Response | null> {
   if (req.method !== 'POST') return null;
   let message: unknown;
@@ -510,7 +706,12 @@ async function refuseEarly(req: Request): Promise<Response | null> {
   } catch {
     return null;
   }
-  return refuseMessage(message);
+  const refusal = earlyRefusal(message);
+  if (ON_VERCEL) {
+    if (refusal) logRefusedCalls(message, refusal.reason);
+    else noteToolCall(message);
+  }
+  return refusal?.response ?? null;
 }
 
 const jsonRpcError = (status: number, code: number, message: string): Response =>
@@ -692,8 +893,9 @@ async function withLimit(req: Request): Promise<Response> {
   // one address could send oversized bodies without limit (T408 audit). The container counts before it reads too.
   const refusedBy = limited(ip);
   if (refusedBy) {
+    const posted = req.method === 'POST' && req.body !== null;
     const body = await smallBody(req, REFUSAL_PARSE_MAX);
-    if (ON_VERCEL) logRateLimited(body, refusedBy);
+    if (ON_VERCEL) logRateLimited(body, refusedBy, posted && body === undefined);
     const answer = limitAnswer(body, {
       status: 429,
       code: -32000,
@@ -706,7 +908,10 @@ async function withLimit(req: Request): Promise<Response> {
     });
   }
   const capped = await capBody(req);
-  if (capped instanceof Response) return capped;
+  if (capped instanceof Response) {
+    if (ON_VERCEL) logUnreadRequest(capped.status);
+    return capped;
+  }
   // The call's own store, so that its page writes at most one "not-read" line (vercelNotRead).
   return asVercelCall(() => handleMcp(capped));
 }
