@@ -19,7 +19,7 @@
 </head>
 <body>
   <h1>Privacy Policy</h1>
-  <p><em>Service: Page2AI MCP hosted endpoint (<code>page2ai.igorsaevets.com</code>; until the move is complete also <code>page2ai-mcp-remote.vercel.app</code>). Effective: 2026-08-30; updated 2026-12-25 (the lines about pages not read are written on <code>page2ai-mcp-remote.vercel.app</code> too, also for a call its rate limit refused; Vercel keeps that log for about a month, and the operator copies from it when he reads it; 2026-12-14: every field of the application's log lines is named; lines about pages not read also cover a page without readable text and a conversion that failed, and name the AI platform; a request line notes how long a conversion waited; 2026-12-06: log lines also name a site's bot check or sign-in page; 2026-12-05: the Web Bot Auth signature on requests to websites; 2026-12-02: log lines about pages the server could not read).</em></p>
+  <p><em>Service: Page2AI MCP hosted endpoint (<code>page2ai.igorsaevets.com</code>; until the move is complete also <code>page2ai-mcp-remote.vercel.app</code>). Effective: 2026-08-30; updated 2026-12-26 (on <code>page2ai-mcp-remote.vercel.app</code> the same line is also written for every other call it refused or failed to answer, with the argument's name and the kind of fault, never its value; 2026-12-25: the lines about pages not read are written on <code>page2ai-mcp-remote.vercel.app</code> too, also for a call its rate limit refused; Vercel keeps that log for about a month, and the operator copies from it when he reads it; 2026-12-14: every field of the application's log lines is named; lines about pages not read also cover a page without readable text and a conversion that failed, and name the AI platform; a request line notes how long a conversion waited; 2026-12-06: log lines also name a site's bot check or sign-in page; 2026-12-05: the Web Bot Auth signature on requests to websites; 2026-12-02: log lines about pages the server could not read).</em></p>
 
   <h2>Who operates this</h2>
   <p>
@@ -201,7 +201,21 @@
     no <code>pf</code>). It is also written for a call this address refused because it
     received too many requests in the last minute: <code>reason</code>
     <code>rate-limited</code>, with <code>scope</code> <code>ip</code> (one address)
-    or <code>instance</code> (the whole function instance). Vercel keeps this runtime
+    or <code>instance</code> (the whole function instance). And it is written for any
+    other call this address refused or failed to answer, before or without reading a
+    page, one line per call: <code>reason</code> says why (such as
+    <code>invalid-arguments</code>, <code>not-http</code>, <code>blocked-address</code>,
+    <code>request-too-large</code> or <code>tool-error</code>); for arguments it refused,
+    <code data-log-key="field">field</code> names which one, by its name in the tool's own
+    list (such as <code>url</code> or <code>timeout_ms</code>), and
+    <code data-log-key="issue">issue</code> how it failed (such as <code>invalid_format</code>
+    or <code>too_big</code>), never the value sent; for an address that is not a web
+    page's, <code data-log-key="scheme">scheme</code> names its scheme from a fixed list
+    (such as <code>file</code> or <code>ftp</code>, otherwise <code>other</code>). Where a
+    call named no web page's address, named one this service keeps out (a private or
+    internal address; for a call refused before its address was looked up, judged by the
+    address as written), or could not be read, <code>site</code> and <code>url</code> are
+    empty. Vercel keeps this runtime
     log for about a month on the current plan (its documentation gives 30 days). The
     operator copies these lines from it to his own computer when he reads the log; a line
     he has not copied before Vercel deletes it is gone with the log, and each copied line

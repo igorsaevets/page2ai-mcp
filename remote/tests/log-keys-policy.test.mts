@@ -194,7 +194,13 @@ test('every field the server can log is named in the privacy policy, and the pol
   // A floor, so that a parser that reads nothing cannot pass: 13 request-line fields, 10 server-line fields and
   // core's not-read fields were read on 2026-12-14.
   assert.ok(server.keys.size >= 35, `only ${server.keys.size} fields read: ${[...server.keys].join(', ')}`);
-  assert.deepEqual(compare(server.keys, policyKeys(read('../public/privacy.html'))), { undocumented: [], stale: [] });
+  // The policy covers both hosts, and since T410 the Vercel function writes fields the container does not (field, issue,
+  // scheme): a field the policy names is stale only when neither writes it.
+  const vercel = serverLogKeys(read('../api/mcp.ts'), core.keys);
+  assert.deepEqual(vercel.problems, []);
+  const documented = policyKeys(read('../public/privacy.html'));
+  assert.deepEqual(compare(server.keys, documented).undocumented, []);
+  assert.deepEqual(compare(new Set([...server.keys, ...vercel.keys]), documented).stale, []);
 });
 
 test('control: a field planted in the server, one the policy names in vain, and an unchecked write are all reported', () => {
@@ -211,7 +217,8 @@ const plantedT388 = (entry: Record<string, unknown>): void => {
   const server = serverLogKeys(planted, core.keys);
   assert.equal(server.problems.length, 3, server.problems.join('\n'));
   const html = `${read('../public/privacy.html')}<code data-log-key="gone_t388">gone_t388</code>`;
-  assert.deepEqual(compare(server.keys, policyKeys(html)), {
+  const vercel = serverLogKeys(read('../api/mcp.ts'), core.keys);
+  assert.deepEqual(compare(new Set([...server.keys, ...vercel.keys]), policyKeys(html)), {
     undocumented: ['planted_entry_t388', 'planted_line_t388'],
     stale: ['gone_t388'],
   });
@@ -314,9 +321,10 @@ test('every field the Vercel function can log is named in the privacy policy', (
   assert.deepEqual(core.problems, []);
   const api = serverLogKeys(read('../api/mcp.ts'), core.keys);
   assert.deepEqual(api.problems, []);
-  // A floor: t, event, kind, reason, site, url, scope and core's not-read fields were read on 2026-12-25.
-  assert.ok(api.keys.size >= 15, `only ${api.keys.size} fields read: ${[...api.keys].join(', ')}`);
-  for (const key of ['t', 'event', 'kind', 'reason', 'site', 'url', 'scope']) {
+  // A floor: t, event, kind, reason, site, url, scope and core's not-read fields were read on 2026-12-25; field, issue
+  // and scheme since T410 (2026-12-26), for the calls refused before a page is read.
+  assert.ok(api.keys.size >= 18, `only ${api.keys.size} fields read: ${[...api.keys].join(', ')}`);
+  for (const key of ['t', 'event', 'kind', 'reason', 'site', 'url', 'scope', 'field', 'issue', 'scheme']) {
     assert.ok(api.keys.has(key), `${key} not read from api/mcp.ts: ${[...api.keys].join(', ')}`);
   }
   assert.deepEqual(compare(api.keys, policyKeys(read('../public/privacy.html'))).undocumented, []);
