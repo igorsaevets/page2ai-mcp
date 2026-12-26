@@ -2,10 +2,12 @@
 # The hosted Page2AI MCP endpoint as one long-lived Node process (server.mts), for a container host.
 # Build context: this folder as git has it (git archive <sha>:remote), never a working copy: a local
 # .env file or .vercel/ folder must not reach a build.
-# Node 24, pinned by the index digest of node:24-alpine (24.22.2). Not the Vercel function's major any more: since
+# Node 24, pinned by the index digest of node:24.24.0-alpine, the 2026-12-07 security release (nodejs.org/dist
+# index.json; the digest read from Docker Hub and from the registry itself on 2026-12-26). Until 2026-12-26 it was
+# 24.22.2, two security releases behind (24.22.3, 24.24.0). Not the Vercel function's major any more: since
 # 2026-10-29 Vercel builds on Node 26 when engines.node allows it, as remote/package.json's ">=20.18.1" does
 # (.github/workflows/ci.yml, job remote, tests both).
-ARG NODE_IMAGE=node:24-alpine@sha256:a34ab6d7f6f4813f4d0c5469d74685604b962fbdbf5793a7bc7b4998ecb867c8
+ARG NODE_IMAGE=node:24.24.0-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f
 
 FROM ${NODE_IMAGE} AS deps
 WORKDIR /app

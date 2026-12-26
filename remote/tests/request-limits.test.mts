@@ -7,7 +7,7 @@
 // SDK 2.3.1), and then its URL was fetched.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { MAX_BODY_BYTES, MAX_MESSAGE_ELEMENTS, POST, handleMcp } from '../api/mcp.ts';
+import { MAX_BATCH_MESSAGES, MAX_BODY_BYTES, MAX_MESSAGE_DEPTH, MAX_MESSAGE_ELEMENTS, POST, handleMcp } from '../api/mcp.ts';
 
 // Counted here on its own terms, not with the code under test: every array element and object member, at any depth.
 const elements = (value: unknown): number =>
@@ -85,6 +85,116 @@ test('any other request over the element cap gets a JSON-RPC error at 400 with i
   assert.equal(reply.id, 'list-1');
   assert.equal(reply.error?.code, -32600);
   assert.match(reply.error?.message ?? '', new RegExp(`more than ${MAX_MESSAGE_ELEMENTS} array elements`));
+});
+
+// A JSON-RPC batch (protocol 2025-03-26), sent the way a client of that revision sends it.
+const batch = (count: number, item: (id: number) => object): Request =>
+  new Request('https://example.test/api/mcp', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+    body: JSON.stringify(Array.from({ length: count }, (_, i) => item(i + 1))),
+  });
+
+test(`the SDK refuses a batch of ${MAX_BATCH_MESSAGES + 1} messages whole: one error, a null id (the premise of MAX_BATCH_MESSAGES)`, async () => {
+  // 404 elements and members, far under the element cap: the SDK answers it.
+  const res = await handleMcp(batch(MAX_BATCH_MESSAGES + 1, (id) => ({ jsonrpc: '2.0', id, method: 'ping' })));
+  assert.equal(res.status, 400);
+  assert.deepEqual(await res.json(), {
+    jsonrpc: '2.0',
+    error: { code: -32600, message: `Invalid Request: Batch must not exceed ${MAX_BATCH_MESSAGES} messages` },
+    id: null,
+  });
+});
+
+test(`a batch of more than ${MAX_BATCH_MESSAGES} messages over the element cap gets one error with a null id, not an answer each`, async () => {
+  // 4 000 bare tools/call: 16 000 elements and members. Until 2026-12-26 each got its own isError result: 20 766 of them,
+  // in 1 MiB, drew a 5.2 MB answer, where the SDK's own refusal of the batch is 115 bytes.
+  const res = await handleMcp(batch(4000, (id) => ({ jsonrpc: '2.0', id, method: 'tools/call' })));
+  const text = await res.text();
+  assert.equal(res.status, 400, text.slice(0, 200));
+  assert.equal(res.headers.get('access-control-allow-origin'), '*');
+  assert.ok(text.length < 1000, `${text.length} bytes`);
+  const reply = JSON.parse(text) as Reply;
+  assert.equal(reply.id, null);
+  assert.equal(reply.error?.code, -32600);
+  assert.match(reply.error?.message ?? '', new RegExp(`more than ${MAX_MESSAGE_ELEMENTS} array elements`));
+});
+
+test(`a batch of ${MAX_BATCH_MESSAGES} messages over the element cap is answered message by message, in order (control)`, async () => {
+  // 100 tools/call with 100 padding elements each: 10 600 elements and members in all.
+  const res = await handleMcp(batch(MAX_BATCH_MESSAGES, (id) => ({
+    jsonrpc: '2.0', id, method: 'tools/call', params: { padding: Array<number>(100).fill(0) },
+  })));
+  assert.equal(res.status, 200);
+  const replies = (await res.json()) as Reply[];
+  assert.deepEqual(replies.map((r) => r.id), Array.from({ length: MAX_BATCH_MESSAGES }, (_, i) => i + 1));
+  assert.ok(replies.every((r) => r.result?.isError === true), JSON.stringify(replies[0]));
+});
+
+// The SDK runs every tools/call of a batch, all at once, while the limits count requests (one rate-limit count, one
+// conversion slot in the container): until 2026-12-26 a batch of 20 ran 20 calls.
+const invalidCall = (id: number) => ({
+  jsonrpc: '2.0', id, method: 'tools/call',
+  params: { name: 'page_to_markdown', arguments: { url: `https://page2ai-request-limits-${id}.invalid/`, timeout_ms: 2000 } },
+});
+
+test('a batch holding two tools/call is refused whole: each gets an isError result with its id, and nothing is fetched', async () => {
+  const res = await handleMcp(batch(2, invalidCall));
+  const text = await res.text();
+  assert.equal(res.status, 200, text.slice(0, 300));
+  assert.equal(res.headers.get('content-type'), 'application/json', text.slice(0, 300));
+  const replies = JSON.parse(text) as Reply[];
+  assert.deepEqual(replies.map((r) => r.id), [1, 2]);
+  for (const r of replies) {
+    const said = r.result?.content?.[0]?.text ?? '';
+    assert.equal(r.result?.isError, true, said);
+    assert.match(said, /takes one tools\/call per request, and this request held 2/, said);
+  }
+  assert.doesNotMatch(text, /DNS resolution failed/, 'a refused call reached a fetch');
+});
+
+test('a batch holding one tools/call is run as before (control): the call reaches the handler', async () => {
+  const res = await handleMcp(batch(1, invalidCall));
+  const text = await res.text();
+  assert.match(text, /DNS resolution failed/, text.slice(0, 300));
+});
+
+test(`a batch of more than ${MAX_BATCH_MESSAGES} messages holding two tools/call gets one error with a null id`, async () => {
+  // 2 tools/call and 99 pings: 414 elements and members, under the element cap.
+  const res = await handleMcp(batch(MAX_BATCH_MESSAGES + 1, (id) => (id <= 2 ? invalidCall(id) : { jsonrpc: '2.0', id, method: 'ping' })));
+  assert.equal(res.status, 400);
+  const reply = (await res.json()) as Reply;
+  assert.equal(reply.id, null);
+  assert.equal(reply.error?.code, -32600);
+  assert.match(reply.error?.message ?? '', /holds 2 tools\/call/);
+});
+
+// The html refusal (T170): the contract takes `url` only, and the SDK would drop an `html` and fetch the `url`.
+const htmlCall = (id: number) => ({
+  jsonrpc: '2.0', id, method: 'tools/call',
+  params: { name: 'page_to_markdown', arguments: { url: `https://page2ai-request-limits-${id}.invalid/`, html: '<p>hi</p>' } },
+});
+const HTML_REFUSED = /takes `url` only and does not convert HTML sent with the call/;
+
+test('a tools/call that carries html is refused with its id, and nothing is fetched', async () => {
+  const res = await handleMcp(request(JSON.stringify(htmlCall(5)), 'tools/call'));
+  assert.equal(res.status, 200);
+  const reply = (await res.json()) as Reply;
+  assert.equal(reply.id, 5);
+  assert.equal(reply.result?.isError, true);
+  assert.match(reply.result?.content?.[0]?.text ?? '', HTML_REFUSED);
+});
+
+test('a batch whose one tools/call carries html is refused as that call on its own is, and nothing is fetched', async () => {
+  const res = await handleMcp(batch(1, htmlCall));
+  const text = await res.text();
+  assert.equal(res.headers.get('content-type'), 'application/json', text.slice(0, 300));
+  const replies = JSON.parse(text) as Reply[];
+  assert.equal(replies.length, 1);
+  assert.equal(replies[0].id, 1);
+  assert.equal(replies[0].result?.isError, true);
+  assert.match(replies[0].result?.content?.[0]?.text ?? '', HTML_REFUSED);
+  assert.doesNotMatch(text, /DNS resolution failed/, 'the refused call reached a fetch');
 });
 
 // The Vercel function (POST, withLimit). Each test comes from its own address, so the rate limit stays out of it.
@@ -167,4 +277,66 @@ test("Vercel: a body that stops arriving midway gets the SDK's 400 for an unread
     error: { code: -32700, message: 'Parse error: the request body could not be read' },
     id: null,
   });
+});
+
+// Nesting depth counted here on its own terms: the message is level 1, and an array or object one level deeper than
+// the one that holds it. Iterative, as T408b's 4,000 levels would strain a recursive count.
+const depthOf = (value: unknown): number => {
+  let max = 0;
+  const stack: [unknown, number][] = [[value, 1]];
+  while (stack.length > 0) {
+    const [node, level] = stack.pop() as [unknown, number];
+    if (node === null || typeof node !== 'object') continue;
+    max = Math.max(max, level);
+    for (const child of Object.values(node)) stack.push([child, level + 1]);
+  }
+  return max;
+};
+
+// A 40-element request with a chain of objects under _meta's clientCapabilities.experimental, `depth` levels in all
+// (objects: the SDK checks that each experimental capability is a record).
+const nested = (method: string, id: string | number, depth: number) => {
+  const msg = message(method, id, 40);
+  const meta = msg.params._meta as Record<string, { experimental: Record<string, unknown> }>;
+  const head: Record<string, unknown> = {};
+  meta['io.modelcontextprotocol/clientCapabilities'].experimental.deep = head;
+  let inner = head;
+  // experimental is level 5 and the chain's head level 6, so `depth - 6` objects more reach `depth`.
+  for (let level = 6; level < depth; level++) {
+    const next: Record<string, unknown> = {};
+    inner.d = next;
+    inner = next;
+  }
+  assert.equal(depthOf(msg), depth);
+  return msg;
+};
+
+const TOO_DEEP = new RegExp(`nests arrays and objects more than ${MAX_MESSAGE_DEPTH} levels deep`);
+
+for (const depth of [MAX_MESSAGE_DEPTH + 1, 4_000]) {
+  test(`a tools/call nested ${depth} levels deep is refused with its id, and nothing is fetched`, async () => {
+    const res = await handleMcp(request(JSON.stringify(nested('tools/call', 31, depth)), 'tools/call'));
+    const text = await res.text();
+    // T408b measured 4,000 levels: the SDK's recursive check failed on them into HTTP 500 «Internal server error».
+    assert.equal(res.status, 200, text.slice(0, 300));
+    const reply = JSON.parse(text) as Reply;
+    assert.equal(reply.id, 31);
+    assert.equal(reply.result?.isError, true);
+    assert.match(reply.result?.content?.[0]?.text ?? '', TOO_DEEP, text.slice(0, 300));
+    assert.doesNotMatch(text, /DNS resolution failed/, 'the refused call reached a fetch');
+  });
+}
+
+test(`a tools/call nested exactly ${MAX_MESSAGE_DEPTH} levels deep passes the cap and reaches the handler (control)`, async () => {
+  const text = await (await handleMcp(request(JSON.stringify(nested('tools/call', 32, MAX_MESSAGE_DEPTH)), 'tools/call'))).text();
+  assert.match(text, /DNS resolution failed/, text.slice(0, 300));
+});
+
+test(`a tools/list nested ${MAX_MESSAGE_DEPTH + 1} levels deep is refused with -32600 and its id`, async () => {
+  const res = await handleMcp(request(JSON.stringify(nested('tools/list', 'deep-1', MAX_MESSAGE_DEPTH + 1)), 'tools/list'));
+  assert.equal(res.status, 400);
+  const reply = (await res.json()) as Reply;
+  assert.equal(reply.id, 'deep-1');
+  assert.equal(reply.error?.code, -32600);
+  assert.match(reply.error?.message ?? '', TOO_DEEP);
 });

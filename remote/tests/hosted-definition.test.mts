@@ -41,9 +41,12 @@ test('Vercel lists the ChatGPT description, the container the published copy; no
   assert.equal(hostedToolConfig(true).inputSchema, hostedToolConfig(false).inputSchema);
 });
 
-test('the ChatGPT description (eaf1100907c8, 946 chars) says when to use the tool and what it refuses, and names no other tool', () => {
+test('the ChatGPT description (db3b96e2d79b, 915 chars) says when to use the tool and what it refuses, and names no other tool', () => {
   const d = CHATGPT_DESCRIPTION;
-  assert.deepEqual([sha12(d), d.length], ['eaf1100907c8', 946]);
+  assert.deepEqual([sha12(d), d.length], ['db3b96e2d79b', 915]);
+  // T407's copy (eaf1100907c8, 946 chars) offered «a text file such as llms.txt»: Page2AI reads the page itself, never
+  // an llms.txt in its place (the owner's rule of 2026-10-17), so the description invites none (T408c).
+  assert.doesNotMatch(d, /llms/i);
   assert.match(d, /^Use this when you need the content of a specific public web page and have its URL/);
   // `query` keeps the matching sections in page order, and a query that matches nothing returns the whole page
   // (@page2ai/mcp querySections and partOf; Copilot's note on PR #127): no claim of a relevance order.

@@ -63,6 +63,23 @@ test('the shipped range file parses and holds all three platforms, Google with i
   }
 });
 
+test("take(): a client past its own limit is refused without spending the global window", () => {
+  const limiter = new RateLimiter({ perIp: 2, perPlatformIp: 5, global: 10 });
+  const hot = { key: '192.0.2.20', platform: null };
+  assert.equal(limiter.take(hot, 1_000), true);
+  assert.equal(limiter.take(hot, 1_000), true);
+  for (let i = 0; i < 20; i++) assert.equal(limiter.take(hot, 1_000), false);
+  assert.deepEqual(limiter.refusal(hot, 1_000), { scope: 'client', limit: 2, retryAfterMs: 60_000 });
+  // Until 2026-12-26 each of those twenty counted against the global window first, and these eight were refused.
+  for (let i = 0; i < 8; i++) {
+    assert.equal(limiter.take({ key: `192.0.2.${30 + i}`, platform: null }, 1_000), true, `client ${i + 1}`);
+  }
+  // The global window still holds: the eleventh request it counts is refused, and the new client gets no window.
+  const late = { key: '192.0.2.99', platform: null };
+  assert.equal(limiter.take(late, 1_000), false);
+  assert.deepEqual(limiter.refusal(late, 1_000), { scope: 'global', limit: 10, retryAfterMs: 60_000 });
+});
+
 test('refusal(): which window refused, its limit, and when it ends', () => {
   const limiter = new RateLimiter({ perIp: 2, perPlatformIp: 5, global: 100 });
   const client = { key: '203.0.114.9', platform: null };

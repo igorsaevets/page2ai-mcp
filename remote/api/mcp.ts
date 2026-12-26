@@ -33,16 +33,25 @@ const hits = new Map<string, { count: number; resetAt: number }>();
 let instanceWindow = { count: 0, resetAt: 0 };
 
 // Which limit refused the request (the `scope` of its "not-read" line), or null when none did.
+// An address with a live window is checked against it first, so one that is past its own limit is refused without
+// spending the instance's: until 2026-12-26 every request counted against the instance first, and one address past
+// its 30 kept taking the 300 that every caller on the instance shares (T408 audit). An address without a live window
+// meets the instance window first and gets its own only when that passes, so address rotation cannot add more than
+// the instance's limit of new windows a minute.
 function limited(ip: string): 'instance' | 'ip' | null {
   const now = Date.now();
   if (now > instanceWindow.resetAt) {
     instanceWindow = { count: 0, resetAt: now + WINDOW_MS };
   }
+  const hit = hits.get(ip);
+  const live = hit !== undefined && now <= hit.resetAt;
+  if (live) {
+    hit.count += 1;
+    if (hit.count > MAX_PER_IP) return 'ip';
+  }
   instanceWindow.count += 1;
   if (instanceWindow.count > MAX_PER_INSTANCE) return 'instance';
-
-  const hit = hits.get(ip);
-  if (!hit || now > hit.resetAt) {
+  if (!live) {
     // Memory bound under address-rotation abuse: evict only expired windows,
     // never live ones, so a hot IP cannot ride a mass-eviction to a fresh
     // window. The instance-wide counter above caps the blast radius anyway.
@@ -52,10 +61,8 @@ function limited(ip: string): 'instance' | 'ip' | null {
       }
     }
     hits.set(ip, { count: 1, resetAt: now + WINDOW_MS });
-    return null;
   }
-  hit.count += 1;
-  return hit.count > MAX_PER_IP ? 'ip' : null;
+  return null;
 }
 
 // vercel.json stops this function at 30 s (maxDuration, cut from 90 on 2026-08-30 as the
@@ -79,10 +86,22 @@ const HTML_REFUSAL =
 // runs, stripping unknown keys: an `html` never reaches handleHosted, and 0.1.2 answered such
 // a call with a fetch of `url` instead (a check inside the handler saw nothing, T170). So it is
 // refused on the raw JSON-RPC message, and the schema the plugin was approved with stays as it is.
-function refuseHtml(message: unknown): Response | null {
-  const call = message as { id?: unknown; method?: unknown; params?: { arguments?: unknown } } | null;
+const carriesHtml = (m: unknown): boolean => {
+  const call = m as { method?: unknown; params?: { arguments?: unknown } } | null;
   const args = call?.params?.arguments;
-  if (call?.method !== 'tools/call' || args === null || typeof args !== 'object' || !('html' in args)) return null;
+  return call?.method === 'tools/call' && args !== null && typeof args === 'object' && 'html' in args;
+};
+// A batch holds one tools/call at most by the time this runs (refuseEarly): one that carries `html` has the batch
+// refused whole, the way the other batch refusals are, and gets the same isError result. Until 2026-12-26 only a
+// message on its own was checked, so a batch of that one call had its `url` fetched, as 0.1.2 did.
+const HTML_IN_BATCH: LimitRefusal = { status: 400, code: -32602, message: HTML_REFUSAL, toolText: HTML_REFUSAL };
+
+function refuseHtml(message: unknown): Response | null {
+  if (Array.isArray(message)) {
+    return message.some((m) => isRequest(m) && carriesHtml(m)) ? refused(message, HTML_IN_BATCH) : null;
+  }
+  if (!carriesHtml(message)) return null;
+  const call = message as { id?: unknown };
   return new Response(
     JSON.stringify({
       jsonrpc: '2.0',
@@ -153,7 +172,8 @@ function logNotReadByHandler(url: string, result: { isError?: boolean; content: 
 // function's runtime log: the page's host and why it was not read (core's hostOnlyEntry), never its path or query,
 // and nothing about the client; public/privacy.html names every field (tests/log-keys-policy.test.mts). A
 // tools/call that this function's own rate limit refuses gets a line too (reason rate-limited, scope ip or
-// instance): since PR #90 such a refusal answers HTTP 200, so no status count shows it. As in the container, one
+// instance): since PR #90 such a refusal answers HTTP 200, so no status count shows it. One in a batch of more than
+// MAX_BATCH_MESSAGES gets none: that batch is answered with one error, at HTTP 429. As in the container, one
 // call writes at most one line, and none of the handler's own reasons after core has written one. The container
 // never sets VERCEL and keeps its own sink, set after this module loads.
 const ON_VERCEL = process.env.VERCEL === '1';
@@ -188,9 +208,10 @@ export function logRateLimited(body: string | undefined, scope: 'instance' | 'ip
   } catch {
     return;
   }
-  for (const m of Array.isArray(message) ? message : [message]) {
-    // Only what limitAnswer answers with an isError result: a tools/call that carries a usable id.
-    if (!isRequest(m) || m.method !== 'tools/call') continue;
+  for (const m of answeredRequests(message)) {
+    // Only what limitAnswer answers with an isError result: a tools/call that carries a usable id, in a body it
+    // answers request by request (a batch of more than MAX_BATCH_MESSAGES gets one error, and no line).
+    if (m.method !== 'tools/call') continue;
     const call = m as { params?: { arguments?: { url?: unknown } } };
     let site = '';
     try {
@@ -277,7 +298,7 @@ const mcpServerOptions: McpServerOptions = { maxToolInputElements: MAX_TOOL_INPU
 // registration), so it keeps the published copy until that is done. The wait follows HOSTED_MAX_TIMEOUT_MS.
 export const CHATGPT_DESCRIPTION =
   'Use this when you need the content of a specific public web page and have its URL: documentation, an API ' +
-  'reference, an article, a README, or a text file such as llms.txt. ' +
+  'reference, an article or a README. ' +
   "It returns the page's main content as Markdown, with headings, code blocks with their language, tables and links, " +
   'and without navigation, headers and footers; each panel of a tab group becomes its own `### Tab: {label}` section. ' +
   'Pass `query` to get only the sections that match it, in page order, or the whole page when none match. ' +
@@ -326,7 +347,9 @@ export const CORS_HEADERS = {
   // connect. Mcp-Param-{Name} headers are sent only for tool parameters a definition marks with x-mcp-header; none is.
   'access-control-allow-headers':
     'content-type, accept, mcp-session-id, mcp-protocol-version, mcp-method, mcp-name, authorization',
-  'access-control-expose-headers': 'mcp-session-id, mcp-protocol-version',
+  // retry-after is not a CORS-safelisted response header: a browser client reads when to call again only if it is
+  // named here (every rate-limit and busy refusal sends it).
+  'access-control-expose-headers': 'mcp-session-id, mcp-protocol-version, retry-after',
   // Tool results are conversions of live pages; a cached reply is a stale page.
   'cache-control': 'no-store',
 };
@@ -339,7 +362,7 @@ export function handleOptions(): Response {
 // servers to validate Origin. Non-browser clients send none — allowed; any
 // https origin is fine for a public endpoint; http/file/null origins are the
 // DNS-rebinding shapes the rule exists to reject.
-function originAllowed(origin: string | null): boolean {
+export function originAllowed(origin: string | null | undefined): boolean {
   if (!origin) return true;
   try {
     return new URL(origin).protocol === 'https:';
@@ -349,8 +372,9 @@ function originAllowed(origin: string | null): boolean {
 }
 
 // Origin check, the html refusal, the MCP handler and CORS: everything but the rate limit, which
-// each host applies its own way (withLimit below on Vercel, lib/limits.mts in the container).
-function forbiddenOrigin(): Response {
+// each host applies its own way (withLimit below on Vercel, lib/limits.mts in the container). Both hosts check the
+// Origin first, before any limit counts the request or its body is read (the container since 2026-12-26).
+export function forbiddenOrigin(): Response {
   return new Response(
     JSON.stringify({
       jsonrpc: '2.0',
@@ -379,10 +403,16 @@ function forbiddenOrigin(): Response {
 //   PAGE2AI_MAX_TIMEOUT_MS falls back to its default, where the container refuses to start;
 // - both hosts refuse a message holding more than MAX_MESSAGE_ELEMENTS array elements and object members, wherever
 //   they are, before the SDK sees it (handleMcp): a tools/call gets a tool result with isError and any other request
-//   a JSON-RPC error at 400, each with its own id, as limitAnswer answers. A real message holds a few dozen.
+//   a JSON-RPC error at 400, each with its own id, as limitAnswer answers, and a batch of more than
+//   MAX_BATCH_MESSAGES one error with a null id, as the SDK answers it. A real message holds a few dozen.
 const BODY_OVERRIDE = Number(process.env.PAGE2AI_MAX_BODY_BYTES);
 export const MAX_BODY_BYTES = Number.isInteger(BODY_OVERRIDE) && BODY_OVERRIDE >= 1024 ? BODY_OVERRIDE : 1024 * 1024;
 export const MAX_MESSAGE_ELEMENTS = 10_000;
+// Measured 2026-12-26 (T408b) with SDK 2.3.1: a 24 KB tools/call nested 4,000 levels deep under _meta's
+// clientCapabilities.experimental passed the element cap, and the SDK's recursive JSON check (z.lazy) failed on it
+// into HTTP 500 «Internal server error» instead of a refusal (9,000 levels too; 1,000 still ran). A real message
+// nests 5 to 7 levels.
+export const MAX_MESSAGE_DEPTH = 64;
 
 // Facts only (BL-70): what refused the call and why.
 const TOO_MANY_ELEMENTS: LimitRefusal = {
@@ -393,33 +423,85 @@ const TOO_MANY_ELEMENTS: LimitRefusal = {
     `Page2AI's hosted endpoint refused this call: the request holds more than ${MAX_MESSAGE_ELEMENTS} array ` +
     'elements and object members, and a call of this tool holds a few dozen.',
 };
+const TOO_DEEP: LimitRefusal = {
+  status: 400,
+  code: -32600,
+  message: `Request refused: it nests arrays and objects more than ${MAX_MESSAGE_DEPTH} levels deep.`,
+  toolText:
+    `Page2AI's hosted endpoint refused this call: the request nests arrays and objects more than ${MAX_MESSAGE_DEPTH} ` +
+    'levels deep, and a call of this tool nests a few.',
+};
 
-/** Array elements and object members anywhere in a parsed JSON value, counted up to `max` + 1. */
-function elementCount(value: unknown, max: number): number {
+/**
+ * The first shape limit a parsed JSON value breaks: more than MAX_MESSAGE_ELEMENTS array elements and object members
+ * anywhere, or an array or object more than MAX_MESSAGE_DEPTH levels down; null when it breaks neither. The walk
+ * keeps its own stack, so no depth overflows the call stack here (V8's JSON.parse itself took 500,000 levels,
+ * measured 2026-12-26 on Node 24).
+ */
+function brokenShape(value: unknown): LimitRefusal | null {
   let count = 0;
-  const stack: unknown[] = [value];
+  const stack: [unknown, number][] = [[value, 1]];
   while (stack.length > 0) {
-    const node = stack.pop();
+    const [node, depth] = stack.pop() as [unknown, number];
     if (node === null || typeof node !== 'object') continue;
+    if (depth > MAX_MESSAGE_DEPTH) return TOO_DEEP;
     if (Array.isArray(node)) {
       for (const child of node) {
-        if (++count > max) return count;
-        if (child !== null && typeof child === 'object') stack.push(child);
+        if (++count > MAX_MESSAGE_ELEMENTS) return TOO_MANY_ELEMENTS;
+        if (child !== null && typeof child === 'object') stack.push([child, depth + 1]);
       }
     } else {
       for (const key in node) {
         if (!Object.prototype.hasOwnProperty.call(node, key)) continue;
-        if (++count > max) return count;
+        if (++count > MAX_MESSAGE_ELEMENTS) return TOO_MANY_ELEMENTS;
         const child = (node as Record<string, unknown>)[key];
-        if (child !== null && typeof child === 'object') stack.push(child);
+        if (child !== null && typeof child === 'object') stack.push([child, depth + 1]);
       }
     }
   }
-  return count;
+  return null;
 }
 
-// The element cap and the html refusal, on the one parse of a POST body this module makes before mcp-handler's
-// own. A body that does not parse goes on to the SDK, which answers it.
+// One tools/call per request. The SDK runs every tools/call of a JSON-RPC batch, all at once, while each limit here
+// counts requests: the rate limits (withLimit; lib/limits.mts in the container) and the container's conversion gate,
+// which takes one slot for a request (server.mts). Measured 2026-12-26 on this module: a batch of 20 tools/call ran 20
+// calls, and 4 calls to 4 hosts that each answer after 2 s took 2.8 s in all, so one request could have up to
+// MAX_BATCH_MESSAGES pages fetched and converted at once. Batches left MCP with revision 2025-06-18 («Remove support
+// for JSON-RPC batching»); a 2025-03-26 client may still send one, and its one tools/call is run as before.
+const toolCallsIn = (message: unknown): number =>
+  Array.isArray(message) ? message.filter((m) => isRequest(m) && m.method === 'tools/call').length : 0;
+
+// Facts only (BL-70): what refused the call and why.
+const tooManyToolCalls = (count: number): LimitRefusal => ({
+  status: 400,
+  code: -32600,
+  message: `Request refused: it holds ${count} tools/call, and this endpoint takes one per request.`,
+  toolText: `Page2AI's hosted endpoint refused this call: it takes one tools/call per request, and this request held ${count}.`,
+});
+
+const refused = (message: unknown, refusal: LimitRefusal): Response => {
+  const answer = answerRefused(message, refusal);
+  return new Response(answer.body, {
+    status: answer.status,
+    headers: { 'content-type': 'application/json', ...CORS_HEADERS },
+  });
+};
+
+/**
+ * The element and depth caps, the one-tools/call rule and the html refusal on a parsed message; null when it passes.
+ * The container calls it before its conversion gate, so a refused call never takes a slot (until 2026-12-26 it ran
+ * only inside handleMcp, after the gate); handleMcp runs it again on both hosts.
+ */
+export function refuseMessage(message: unknown): Response | null {
+  const shape = brokenShape(message);
+  if (shape) return refused(message, shape);
+  const toolCalls = toolCallsIn(message);
+  if (toolCalls > 1) return refused(message, tooManyToolCalls(toolCalls));
+  return refuseHtml(message);
+}
+
+// refuseMessage on the one parse of a POST body this module makes before mcp-handler's own. A body that does not
+// parse goes on to the SDK, which answers it.
 async function refuseEarly(req: Request): Promise<Response | null> {
   if (req.method !== 'POST') return null;
   let message: unknown;
@@ -428,14 +510,7 @@ async function refuseEarly(req: Request): Promise<Response | null> {
   } catch {
     return null;
   }
-  if (elementCount(message, MAX_MESSAGE_ELEMENTS) > MAX_MESSAGE_ELEMENTS) {
-    const answer = answerRefused(message, TOO_MANY_ELEMENTS);
-    return new Response(answer.body, {
-      status: answer.status,
-      headers: { 'content-type': 'application/json', ...CORS_HEADERS },
-    });
-  }
-  return refuseHtml(message);
+  return refuseMessage(message);
 }
 
 const jsonRpcError = (status: number, code: number, message: string): Response =>
@@ -502,7 +577,8 @@ export async function handleMcp(req: Request): Promise<Response> {
 // do; it goes out with HTTP 200, because SDK clients turn any other status into a transport error before
 // reading the body. Any other request gets a JSON-RPC error at the refusal's own status. A body with no
 // request in it (notifications only, or JSON that does not parse) gets that status and an error with a
-// null id, as the transport spec allows for a notification the server cannot accept.
+// null id, as the transport spec allows for a notification the server cannot accept, and so does a batch
+// of more than MAX_BATCH_MESSAGES (below), which the SDK refuses whole.
 export interface LimitRefusal {
   /** HTTP status of a refusal that is not a tool result (429 rate limit, 503 busy). */
   status: number;
@@ -513,11 +589,25 @@ export interface LimitRefusal {
   toolText: string;
 }
 
+// The SDK refuses a JSON-RPC batch of more than 100 messages whole, with one error and a null id, before it runs any of
+// them (MAX_BATCH_SIZE in @modelcontextprotocol/server 2.3.1, «Upper bound on the number of messages accepted in one
+// JSON-RPC batch array»; it is not exported, so tests/request-limits.test.mts pins it). A limit here answers such a
+// batch the same way, at its own status: answered message by message, as every limit did until 2026-12-26, a 1 MiB
+// batch of 20 766 tools/call drew a 5.2 MB answer from the element cap, where the SDK's refusal is 115 bytes, and a
+// rate-limited one on Vercel wrote a "not-read" line for each of its tools/call.
+export const MAX_BATCH_MESSAGES = 100;
+
 type RequestLike = { id: string | number; method: string };
 const isRequest = (m: unknown): m is RequestLike => {
   const { id, method } = (m ?? {}) as { id?: unknown; method?: unknown };
   return typeof method === 'string' && (typeof id === 'string' || (typeof id === 'number' && Number.isFinite(id)));
 };
+
+/** The requests a limit answers one by one: none in a batch of more than MAX_BATCH_MESSAGES, which gets one error. */
+function answeredRequests(message: unknown): RequestLike[] {
+  if (!Array.isArray(message)) return isRequest(message) ? [message] : [];
+  return message.length > MAX_BATCH_MESSAGES ? [] : message.filter(isRequest);
+}
 
 export function limitAnswer(body: string | undefined, refusal: LimitRefusal): { status: number; body: string } {
   let message: unknown;
@@ -536,7 +626,7 @@ function answerRefused(message: unknown, refusal: LimitRefusal): { status: numbe
     body: JSON.stringify({ jsonrpc: '2.0', error: { code: refusal.code, message: refusal.message }, id: null }),
   };
   const batch = Array.isArray(message);
-  const requests = (batch ? (message as unknown[]) : [message]).filter(isRequest);
+  const requests = answeredRequests(message);
   if (requests.length === 0) return bare;
   const answers = requests.map((r) => r.method === 'tools/call'
     ? { jsonrpc: '2.0', id: r.id, result: { isError: true, content: [{ type: 'text', text: refusal.toolText }] } }
@@ -551,12 +641,46 @@ const RATE_LIMITED_TOOL_TEXT =
   "Page2AI's hosted endpoint refused this call: it received too many requests in the last minute. " +
   'It accepts calls again in about a minute.';
 
-async function withLimit(incoming: Request): Promise<Response> {
+// The most of a refused request's body that is read for the ids its answer carries, on both hosts (server.mts): no
+// request this tool takes comes near it, so a flood of refused large bodies stays cheap. Until 2026-12-26 a
+// rate-limited body on Vercel was read whole, up to MAX_BODY_BYTES, and parsed twice.
+export const REFUSAL_PARSE_MAX = 64 * 1024;
+const utf8 = new TextDecoder();
+
+/** A POST body's text, decoded as the SDK decodes it, when it holds at most `max` bytes; undefined past that or unread. */
+async function smallBody(req: Request, max: number): Promise<string | undefined> {
+  if (req.method !== 'POST' || req.body === null) return undefined;
+  const declared = Number(req.headers.get('content-length') ?? '');
+  if (Number.isFinite(declared) && declared > max) return undefined;
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let received = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      received += value.byteLength;
+      if (received > max) {
+        reader.cancel().catch(() => {});
+        return undefined;
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return undefined;
+  }
+  const bytes = new Uint8Array(received);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return utf8.decode(bytes);
+}
+
+async function withLimit(req: Request): Promise<Response> {
   // Refused before it counts against the limit, as before handleMcp was split out.
-  if (!originAllowed(incoming.headers.get('origin'))) return forbiddenOrigin();
-  // So is an oversized body, as the container reads its body (readBody) before its limiter.
-  const req = await capBody(incoming);
-  if (req instanceof Response) return req;
+  if (!originAllowed(req.headers.get('origin'))) return forbiddenOrigin();
   // x-real-ip is set by Vercel from the TCP connection and is not client-
   // spoofable; x-forwarded-for's leftmost entry is the documented fallback.
   // If a proxy ever fronts this deployment, switch to x-vercel-forwarded-for.
@@ -564,9 +688,11 @@ async function withLimit(incoming: Request): Promise<Response> {
     req.headers.get('x-real-ip')?.trim() ||
     req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
     'unknown';
+  // Every request counts, an oversized one too: until 2026-12-26 capBody ran first and a 413 was never counted, so
+  // one address could send oversized bodies without limit (T408 audit). The container counts before it reads too.
   const refusedBy = limited(ip);
   if (refusedBy) {
-    const body = req.method === 'POST' ? await req.text().catch(() => undefined) : undefined;
+    const body = await smallBody(req, REFUSAL_PARSE_MAX);
     if (ON_VERCEL) logRateLimited(body, refusedBy);
     const answer = limitAnswer(body, {
       status: 429,
@@ -579,8 +705,10 @@ async function withLimit(incoming: Request): Promise<Response> {
       headers: { 'content-type': 'application/json', 'retry-after': '60', ...CORS_HEADERS },
     });
   }
+  const capped = await capBody(req);
+  if (capped instanceof Response) return capped;
   // The call's own store, so that its page writes at most one "not-read" line (vercelNotRead).
-  return asVercelCall(() => handleMcp(req));
+  return asVercelCall(() => handleMcp(capped));
 }
 
 export { withLimit as GET, withLimit as POST, withLimit as DELETE, handleOptions as OPTIONS };
