@@ -164,6 +164,11 @@ test('logRefusedCalls: a line per answered tools/call with its host; none for ot
   assert.deepEqual((await lines(() => logRefusedCalls([tc(1, 'https://a.example.com/private-t410'), { jsonrpc: '2.0', id: 2, method: 'ping' },
     tc(3, 'not a url')], 'several-tool-calls'))).map((l) => l.site), ['a.example.com', '']);
   assert.deepEqual(await lines(() => logRefusedCalls({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, 'request-depth')), []);
+  // A target core's address rules refuse as written (Copilot on PR #131), or one that is no web page's: no host.
+  const targets = ['http://127.0.0.1:9/private-t410', 'http://localhost/private-t410', 'http://[::1]/private-t410',
+    'http://10.0.0.7/private-t410', 'ftp://docs.example.org/private-t410', SECRET_URL];
+  assert.deepEqual((await lines(() => logRefusedCalls(targets.map((u, i) => tc(i + 1, u)), 'several-tool-calls')))
+    .map((l) => l.site), ['', '', '', '', '', 'docs.example.org']);
   const big = Array.from({ length: MAX_BATCH_MESSAGES + 1 }, (_, i) => tc(i + 1, SECRET_URL));
   assert.deepEqual(await lines(() => logRefusedCalls(big, 'request-elements')), []);
 });
@@ -173,6 +178,13 @@ test('the body cap and an unread rate-limited body: one line each, no host', asy
   assert.deepEqual((await lines(() => logUnreadRequest(400))).map(picked), [line('failed', 'request-unreadable', '')]);
   assert.deepEqual((await lines(() => logRateLimited(undefined, 'instance', true))).map(picked),
     [line('refused', 'rate-limited', '', { scope: 'instance' })]);
+  // A body that was read: the host by the same rule as every early refusal (none for a private target).
+  const rated = (url: string) => JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
+    params: { name: 'page_to_markdown', arguments: { url } } });
+  assert.deepEqual((await lines(() => logRateLimited(rated('http://10.0.0.7/private-t410'), 'ip'))).map(picked),
+    [line('refused', 'rate-limited', '', { scope: 'ip' })]);
+  assert.deepEqual((await lines(() => logRateLimited(rated(SECRET_URL), 'ip'))).map(picked),
+    [line('refused', 'rate-limited', 'docs.example.org', { scope: 'ip' })]);
   // As before T410: a request without a body, or one whose body was read and holds no tools/call, has no line.
   assert.deepEqual(await lines(() => logRateLimited(undefined, 'ip')), []);
 });

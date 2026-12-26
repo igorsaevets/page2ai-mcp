@@ -19,7 +19,14 @@ const policy = new Set(
 
 // A path, a query and a fragment that no line may keep, and the targets a line must not name.
 const SECRET_URL = 'https://docs.example.org/private-t410/page?key=SECRET-T410#frag-t410';
-const NEVER_IN_A_LINE = ['private-t410', 'SECRET-T410', 'frag-t410', 'key=', 'foo-t410', '127.0.0.1', 'localhost', '<p>'];
+const NEVER_IN_A_LINE = [
+  'private-t410', 'SECRET-T410', 'frag-t410', 'key=', 'foo-t410', '127.0.0.1', 'localhost', '10.0.0.7', '::1', '<p>',
+];
+// Private targets, for the refusals that name a host (Copilot on PR #131: an early refusal kept 127.0.0.1).
+const LOOPBACK = 'http://127.0.0.1:9/private-t410';
+const LOCALHOST = 'http://localhost:5173/private-t410';
+const PRIVATE = 'http://10.0.0.7/private-t410';
+const LOOPBACK6 = 'http://[::1]:9/private-t410';
 // The body cap the children run with, so that the oversized bodies here stay small.
 const BODY_CAP = 64 * 1024;
 
@@ -86,6 +93,26 @@ const CASES: Case[] = [
     answer: 'levels deep', expect: [line('refused', 'request-depth', 'docs.example.org')] },
   { label: 'a message past the element cap', body: call({ url: SECRET_URL, padding: Array(10_001).fill(0) }),
     answer: 'array elements and object members', expect: [line('refused', 'request-elements', 'docs.example.org')] },
+  // The same refusals of a call that names a private target: no host, as for a call the handler refused.
+  { label: 'timeout_ms over its maximum, on a loopback address', body: call({ url: LOOPBACK, timeout_ms: 120_000 }),
+    answer: 'Input validation error',
+    expect: [line('refused', 'invalid-arguments', '', { field: 'timeout_ms', issue: 'too_big' })] },
+  { label: 'more elements than the SDK cap, on localhost', body: call({ url: LOCALHOST, padding: Array(1_500).fill(0) }),
+    answer: 'arguments contain more than the maximum of', expect: [line('refused', 'argument-elements', '')] },
+  { label: "another tool's name, on a private address", body: call({ url: PRIVATE }, 1, 'read_page'),
+    answer: 'Tool read_page not found', expect: [line('refused', 'unknown-tool', '')] },
+  { label: 'html sent with the call, on a loopback address', body: call({ url: LOOPBACK, html: '<p>x</p>' }),
+    answer: 'takes `url` only', expect: [line('refused', 'html-argument', '')] },
+  { label: 'two tools/call in one batch, one on localhost', body: [call({ url: LOCALHOST }, 1), call({ url: SECRET_URL }, 2)],
+    answer: 'takes one tools/call per request',
+    expect: [line('refused', 'several-tool-calls', ''), line('refused', 'several-tool-calls', 'docs.example.org')] },
+  { label: 'nested past the depth cap, on an IPv6 loopback address', body: call({ url: LOOPBACK6, deep: nest(70) }),
+    answer: 'levels deep', expect: [line('refused', 'request-depth', '')] },
+  { label: 'past the element cap, on a private address', body: call({ url: PRIVATE, padding: Array(10_001).fill(0) }),
+    answer: 'array elements and object members', expect: [line('refused', 'request-elements', '')] },
+  { label: 'a rate-limited call on a loopback address', pings: 30, body: call({ url: LOOPBACK }),
+    answer: 'too many requests in the last minute',
+    expect: [line('refused', 'rate-limited', '', { scope: 'ip' })] },
   // The body cap and the rate limit, where no tools/call can be seen.
   { label: 'a body over the cap', pad: BODY_CAP + 4_096, answer: 'Request body too large',
     expect: [line('refused', 'request-too-large', '')] },

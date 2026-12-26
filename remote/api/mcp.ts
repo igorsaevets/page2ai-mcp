@@ -6,7 +6,9 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createMcpHandler } from 'mcp-handler';
 import type { McpServerOptions } from '@modelcontextprotocol/server';
-import { DEFAULT_UA, getFetchLogSink, hostOnlyEntry, setFetchLogSink, type FetchLogEntry } from '@page2ai/core';
+import {
+  assertSafeUrl, DEFAULT_UA, getFetchLogSink, hostOnlyEntry, setFetchLogSink, type FetchLogEntry,
+} from '@page2ai/core';
 import { NO_BODY_MARKER } from '@page2ai/mcp/dist/tools/next-steps.js';
 // The hosted definition is the contract the ChatGPT plugin was reviewed with (a URL only,
 // no Agent Bridge); the local server's own definition also takes `html` and names the bridge.
@@ -232,12 +234,8 @@ export function logRateLimited(body: string | undefined, scope: 'instance' | 'ip
     // answers request by request (a batch of more than MAX_BATCH_MESSAGES gets one error, and no line).
     if (m.method !== 'tools/call') continue;
     const call = m as { params?: { arguments?: { url?: unknown } } };
-    let site = '';
-    try {
-      site = new URL(String(call.params?.arguments?.url)).hostname;
-    } catch {
-      // no usable URL: the line keeps an empty host
-    }
+    // The same rule as every line of a call refused before its page is fetched (lineHost, below; since T410).
+    const site = lineHost(call.params?.arguments?.url);
     log({ event: 'not-read', kind: 'refused', reason: 'rate-limited', site, url: site, scope });
   }
 }
@@ -258,9 +256,10 @@ export function logRateLimited(body: string | undefined, scope: 'instance' | 'ip
 //   so each POST refused there gets a line; the rate limit counted it first, so their number stays bounded);
 // - a result the handler returned with isError that no line names yet (our address policy, an address that is no web
 //   page's, anything else): logUnnamedError.
-// Host names only, as above, and none where the address is no web page's (not-http) or one our address policy keeps out
-// (blocked-address); for refused arguments, which one (`field`, a name from the tool's own schema) and how it failed
-// (`issue`, zod's issue code), never a value. public/privacy.html names every field.
+// Host names only, as above, and none where the address is no web page's (not-http), one our address policy kept out
+// (blocked-address), or, for a call refused before its page is fetched, one core's address rules refuse (lineHost); for
+// refused arguments, which one (`field`, a name from the tool's own schema) and how it failed (`issue`, zod's issue
+// code), never a value. public/privacy.html names every field.
 const ARG_FIELDS: ReadonlySet<string> = new Set(Object.keys(pageToMarkdownHostedInputSchema.shape));
 const ISSUE_CODES: ReadonlySet<string> = new Set([
   'invalid_type', 'too_big', 'too_small', 'invalid_format', 'invalid_value', 'unrecognized_keys', 'invalid_union',
@@ -272,12 +271,17 @@ const SCHEMES: ReadonlySet<string> = new Set([
   'view-source', 'ws', 'wss', 'mailto', 'tel', 'ssh', 'git', 'smb', 'vscode',
 ]);
 
-/** The hostname of an http or https address; '' for anything else. */
-const webHost = (url: unknown): string => {
+/**
+ * The hostname a line may keep for an address no page fetch has checked: one that core's own address rules pass
+ * without a DNS lookup (assertSafeUrl: an http or https address whose name and IP literal those rules do not block);
+ * '' for anything else. Copilot on PR #131: an early refusal kept a loopback address. A name is not looked up here,
+ * so one that only resolves to a blocked address keeps its name (a call that reached the handler would have none);
+ * a name that does not resolve is kept on both paths (core's own line, reason dns).
+ */
+const lineHost = (url: unknown): string => {
   if (typeof url !== 'string') return '';
   try {
-    const u = new URL(url);
-    return u.protocol === 'http:' || u.protocol === 'https:' ? u.hostname : '';
+    return assertSafeUrl(url).hostname;
   } catch {
     return '';
   }
@@ -310,7 +314,7 @@ export function argumentIssue(args: unknown): { field: string; issue: string } |
 /** A tools/call whose arguments the contract refuses: which argument and how; the host only when `url` itself passed. */
 export function logInvalidArguments(args: unknown): void {
   const found = argumentIssue(args) ?? { field: '(arguments)', issue: 'other' };
-  const site = found.field === 'url' ? '' : webHost(urlOf(args));
+  const site = found.field === 'url' ? '' : lineHost(urlOf(args));
   failedCallLine('refused', 'invalid-arguments', site, found.field, found.issue);
 }
 
@@ -331,9 +335,9 @@ export function logSdkToolErrors(server: object): void {
   target.createToolError = (message: string) => {
     const call = vercelCall.getStore();
     if (call !== undefined && !call.logged) {
-      if (SDK_ELEMENT_CAP.test(String(message))) failedCallLine('refused', 'argument-elements', webHost(urlOf(call.args)));
+      if (SDK_ELEMENT_CAP.test(String(message))) failedCallLine('refused', 'argument-elements', lineHost(urlOf(call.args)));
       else if (argumentIssue(call.args)) logInvalidArguments(call.args);
-      else failedCallLine('failed', 'tool-error', webHost(urlOf(call.args)));
+      else failedCallLine('failed', 'tool-error', lineHost(urlOf(call.args)));
     }
     return create.call(server, message);
   };
@@ -357,7 +361,7 @@ export function noteToolCall(message: unknown): void {
   if (params === undefined || typeof params.name !== 'string' || !argsShaped) {
     failedCallLine('refused', 'bad-call', '');
   } else if (params.name !== pageToMarkdownHostedDefinition.name) {
-    failedCallLine('refused', 'unknown-tool', webHost(urlOf(args)));
+    failedCallLine('refused', 'unknown-tool', lineHost(urlOf(args)));
   }
 }
 
@@ -365,7 +369,7 @@ export function noteToolCall(message: unknown): void {
 export function logRefusedCalls(message: unknown, reason: string): void {
   for (const m of answeredRequests(message)) {
     if (m.method !== 'tools/call') continue;
-    failedCallLine('refused', reason, webHost(urlOf((m as { params?: { arguments?: unknown } }).params?.arguments)));
+    failedCallLine('refused', reason, lineHost(urlOf((m as { params?: { arguments?: unknown } }).params?.arguments)));
   }
 }
 
@@ -404,7 +408,7 @@ export function logUnnamedError(url: string, result: { isError?: boolean; conten
     failedCallLine('refused', 'not-http', '', undefined, undefined, SCHEMES.has(name) ? name : 'other');
     return;
   }
-  failedCallLine('failed', 'tool-error', webHost(url));
+  failedCallLine('failed', 'tool-error', lineHost(url));
 }
 
 if (ON_VERCEL && !getFetchLogSink()) setFetchLogSink(vercelNotRead);
