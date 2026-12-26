@@ -408,6 +408,8 @@ const handleApi = async (req: IncomingMessage, res: ServerResponse, entry: Recor
     : { toolCall: false } as RpcInfo);
   const early = parsed ? refuseMessage(parsed.value) : null;
   if (early) {
+    // Its line says so: a refused tools/call is answered 200 with isError, and until 2026-12-26 read as a served call.
+    entry.note = 'refused';
     await pipeResponse(early, res, method);
     return;
   }

@@ -96,4 +96,6 @@ test('server.mts: a body led by a byte-order mark is read as the SDK reads it, b
   assert.equal(bom.length, 2, JSON.stringify(lines));
   assert.ok(bom.every((l) => l.rpc === 'tools/call'), JSON.stringify(bom));
   assert.ok(bom.some((l) => l.note === 'rate-limited'), JSON.stringify(bom));
+  // The refused batch's line says so; until 2026-12-26 it read as a served call (s 200, no note).
+  assert.equal(lines.filter((l) => l.note === 'refused' && l.s === 200).length, 1, JSON.stringify(lines));
 });
