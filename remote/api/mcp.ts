@@ -33,16 +33,25 @@ const hits = new Map<string, { count: number; resetAt: number }>();
 let instanceWindow = { count: 0, resetAt: 0 };
 
 // Which limit refused the request (the `scope` of its "not-read" line), or null when none did.
+// An address with a live window is checked against it first, so one that is past its own limit is refused without
+// spending the instance's: until 2026-12-26 every request counted against the instance first, and one address past
+// its 30 kept taking the 300 that every caller on the instance shares (T408 audit). An address without a live window
+// meets the instance window first and gets its own only when that passes, so address rotation cannot add more than
+// the instance's limit of new windows a minute.
 function limited(ip: string): 'instance' | 'ip' | null {
   const now = Date.now();
   if (now > instanceWindow.resetAt) {
     instanceWindow = { count: 0, resetAt: now + WINDOW_MS };
   }
+  const hit = hits.get(ip);
+  const live = hit !== undefined && now <= hit.resetAt;
+  if (live) {
+    hit.count += 1;
+    if (hit.count > MAX_PER_IP) return 'ip';
+  }
   instanceWindow.count += 1;
   if (instanceWindow.count > MAX_PER_INSTANCE) return 'instance';
-
-  const hit = hits.get(ip);
-  if (!hit || now > hit.resetAt) {
+  if (!live) {
     // Memory bound under address-rotation abuse: evict only expired windows,
     // never live ones, so a hot IP cannot ride a mass-eviction to a fresh
     // window. The instance-wide counter above caps the blast radius anyway.
@@ -52,10 +61,8 @@ function limited(ip: string): 'instance' | 'ip' | null {
       }
     }
     hits.set(ip, { count: 1, resetAt: now + WINDOW_MS });
-    return null;
   }
-  hit.count += 1;
-  return hit.count > MAX_PER_IP ? 'ip' : null;
+  return null;
 }
 
 // vercel.json stops this function at 30 s (maxDuration, cut from 90 on 2026-08-30 as the
@@ -291,7 +298,7 @@ const mcpServerOptions: McpServerOptions = { maxToolInputElements: MAX_TOOL_INPU
 // registration), so it keeps the published copy until that is done. The wait follows HOSTED_MAX_TIMEOUT_MS.
 export const CHATGPT_DESCRIPTION =
   'Use this when you need the content of a specific public web page and have its URL: documentation, an API ' +
-  'reference, an article, a README, or a text file such as llms.txt. ' +
+  'reference, an article or a README. ' +
   "It returns the page's main content as Markdown, with headings, code blocks with their language, tables and links, " +
   'and without navigation, headers and footers; each panel of a tab group becomes its own `### Tab: {label}` section. ' +
   'Pass `query` to get only the sections that match it, in page order, or the whole page when none match. ' +
@@ -340,7 +347,9 @@ export const CORS_HEADERS = {
   // connect. Mcp-Param-{Name} headers are sent only for tool parameters a definition marks with x-mcp-header; none is.
   'access-control-allow-headers':
     'content-type, accept, mcp-session-id, mcp-protocol-version, mcp-method, mcp-name, authorization',
-  'access-control-expose-headers': 'mcp-session-id, mcp-protocol-version',
+  // retry-after is not a CORS-safelisted response header: a browser client reads when to call again only if it is
+  // named here (every rate-limit and busy refusal sends it).
+  'access-control-expose-headers': 'mcp-session-id, mcp-protocol-version, retry-after',
   // Tool results are conversions of live pages; a cached reply is a stale page.
   'cache-control': 'no-store',
 };
@@ -353,7 +362,7 @@ export function handleOptions(): Response {
 // servers to validate Origin. Non-browser clients send none — allowed; any
 // https origin is fine for a public endpoint; http/file/null origins are the
 // DNS-rebinding shapes the rule exists to reject.
-function originAllowed(origin: string | null): boolean {
+export function originAllowed(origin: string | null | undefined): boolean {
   if (!origin) return true;
   try {
     return new URL(origin).protocol === 'https:';
@@ -363,8 +372,9 @@ function originAllowed(origin: string | null): boolean {
 }
 
 // Origin check, the html refusal, the MCP handler and CORS: everything but the rate limit, which
-// each host applies its own way (withLimit below on Vercel, lib/limits.mts in the container).
-function forbiddenOrigin(): Response {
+// each host applies its own way (withLimit below on Vercel, lib/limits.mts in the container). Both hosts check the
+// Origin first, before any limit counts the request or its body is read (the container since 2026-12-26).
+export function forbiddenOrigin(): Response {
   return new Response(
     JSON.stringify({
       jsonrpc: '2.0',
@@ -398,6 +408,11 @@ function forbiddenOrigin(): Response {
 const BODY_OVERRIDE = Number(process.env.PAGE2AI_MAX_BODY_BYTES);
 export const MAX_BODY_BYTES = Number.isInteger(BODY_OVERRIDE) && BODY_OVERRIDE >= 1024 ? BODY_OVERRIDE : 1024 * 1024;
 export const MAX_MESSAGE_ELEMENTS = 10_000;
+// Measured 2026-12-26 (T408b) with SDK 2.3.1: a 24 KB tools/call nested 4,000 levels deep under _meta's
+// clientCapabilities.experimental passed the element cap, and the SDK's recursive JSON check (z.lazy) failed on it
+// into HTTP 500 «Internal server error» instead of a refusal (9,000 levels too; 1,000 still ran). A real message
+// nests 5 to 7 levels.
+export const MAX_MESSAGE_DEPTH = 64;
 
 // Facts only (BL-70): what refused the call and why.
 const TOO_MANY_ELEMENTS: LimitRefusal = {
@@ -408,29 +423,43 @@ const TOO_MANY_ELEMENTS: LimitRefusal = {
     `Page2AI's hosted endpoint refused this call: the request holds more than ${MAX_MESSAGE_ELEMENTS} array ` +
     'elements and object members, and a call of this tool holds a few dozen.',
 };
+const TOO_DEEP: LimitRefusal = {
+  status: 400,
+  code: -32600,
+  message: `Request refused: it nests arrays and objects more than ${MAX_MESSAGE_DEPTH} levels deep.`,
+  toolText:
+    `Page2AI's hosted endpoint refused this call: the request nests arrays and objects more than ${MAX_MESSAGE_DEPTH} ` +
+    'levels deep, and a call of this tool nests a few.',
+};
 
-/** Array elements and object members anywhere in a parsed JSON value, counted up to `max` + 1. */
-function elementCount(value: unknown, max: number): number {
+/**
+ * The first shape limit a parsed JSON value breaks: more than MAX_MESSAGE_ELEMENTS array elements and object members
+ * anywhere, or an array or object more than MAX_MESSAGE_DEPTH levels down; null when it breaks neither. The walk
+ * keeps its own stack, so no depth overflows the call stack here (V8's JSON.parse itself took 500,000 levels,
+ * measured 2026-12-26 on Node 24).
+ */
+function brokenShape(value: unknown): LimitRefusal | null {
   let count = 0;
-  const stack: unknown[] = [value];
+  const stack: [unknown, number][] = [[value, 1]];
   while (stack.length > 0) {
-    const node = stack.pop();
+    const [node, depth] = stack.pop() as [unknown, number];
     if (node === null || typeof node !== 'object') continue;
+    if (depth > MAX_MESSAGE_DEPTH) return TOO_DEEP;
     if (Array.isArray(node)) {
       for (const child of node) {
-        if (++count > max) return count;
-        if (child !== null && typeof child === 'object') stack.push(child);
+        if (++count > MAX_MESSAGE_ELEMENTS) return TOO_MANY_ELEMENTS;
+        if (child !== null && typeof child === 'object') stack.push([child, depth + 1]);
       }
     } else {
       for (const key in node) {
         if (!Object.prototype.hasOwnProperty.call(node, key)) continue;
-        if (++count > max) return count;
+        if (++count > MAX_MESSAGE_ELEMENTS) return TOO_MANY_ELEMENTS;
         const child = (node as Record<string, unknown>)[key];
-        if (child !== null && typeof child === 'object') stack.push(child);
+        if (child !== null && typeof child === 'object') stack.push([child, depth + 1]);
       }
     }
   }
-  return count;
+  return null;
 }
 
 // One tools/call per request. The SDK runs every tools/call of a JSON-RPC batch, all at once, while each limit here
@@ -458,8 +487,21 @@ const refused = (message: unknown, refusal: LimitRefusal): Response => {
   });
 };
 
-// The element cap, the one-tools/call rule and the html refusal, on the one parse of a POST body this module makes
-// before mcp-handler's own. A body that does not parse goes on to the SDK, which answers it.
+/**
+ * The element and depth caps, the one-tools/call rule and the html refusal on a parsed message; null when it passes.
+ * The container calls it before its conversion gate, so a refused call never takes a slot (until 2026-12-26 it ran
+ * only inside handleMcp, after the gate); handleMcp runs it again on both hosts.
+ */
+export function refuseMessage(message: unknown): Response | null {
+  const shape = brokenShape(message);
+  if (shape) return refused(message, shape);
+  const toolCalls = toolCallsIn(message);
+  if (toolCalls > 1) return refused(message, tooManyToolCalls(toolCalls));
+  return refuseHtml(message);
+}
+
+// refuseMessage on the one parse of a POST body this module makes before mcp-handler's own. A body that does not
+// parse goes on to the SDK, which answers it.
 async function refuseEarly(req: Request): Promise<Response | null> {
   if (req.method !== 'POST') return null;
   let message: unknown;
@@ -468,10 +510,7 @@ async function refuseEarly(req: Request): Promise<Response | null> {
   } catch {
     return null;
   }
-  if (elementCount(message, MAX_MESSAGE_ELEMENTS) > MAX_MESSAGE_ELEMENTS) return refused(message, TOO_MANY_ELEMENTS);
-  const toolCalls = toolCallsIn(message);
-  if (toolCalls > 1) return refused(message, tooManyToolCalls(toolCalls));
-  return refuseHtml(message);
+  return refuseMessage(message);
 }
 
 const jsonRpcError = (status: number, code: number, message: string): Response =>
@@ -602,12 +641,46 @@ const RATE_LIMITED_TOOL_TEXT =
   "Page2AI's hosted endpoint refused this call: it received too many requests in the last minute. " +
   'It accepts calls again in about a minute.';
 
-async function withLimit(incoming: Request): Promise<Response> {
+// The most of a refused request's body that is read for the ids its answer carries, on both hosts (server.mts): no
+// request this tool takes comes near it, so a flood of refused large bodies stays cheap. Until 2026-12-26 a
+// rate-limited body on Vercel was read whole, up to MAX_BODY_BYTES, and parsed twice.
+export const REFUSAL_PARSE_MAX = 64 * 1024;
+const utf8 = new TextDecoder();
+
+/** A POST body's text, decoded as the SDK decodes it, when it holds at most `max` bytes; undefined past that or unread. */
+async function smallBody(req: Request, max: number): Promise<string | undefined> {
+  if (req.method !== 'POST' || req.body === null) return undefined;
+  const declared = Number(req.headers.get('content-length') ?? '');
+  if (Number.isFinite(declared) && declared > max) return undefined;
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let received = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      received += value.byteLength;
+      if (received > max) {
+        reader.cancel().catch(() => {});
+        return undefined;
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return undefined;
+  }
+  const bytes = new Uint8Array(received);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return utf8.decode(bytes);
+}
+
+async function withLimit(req: Request): Promise<Response> {
   // Refused before it counts against the limit, as before handleMcp was split out.
-  if (!originAllowed(incoming.headers.get('origin'))) return forbiddenOrigin();
-  // So is an oversized body, as the container reads its body (readBody) before its limiter.
-  const req = await capBody(incoming);
-  if (req instanceof Response) return req;
+  if (!originAllowed(req.headers.get('origin'))) return forbiddenOrigin();
   // x-real-ip is set by Vercel from the TCP connection and is not client-
   // spoofable; x-forwarded-for's leftmost entry is the documented fallback.
   // If a proxy ever fronts this deployment, switch to x-vercel-forwarded-for.
@@ -615,9 +688,11 @@ async function withLimit(incoming: Request): Promise<Response> {
     req.headers.get('x-real-ip')?.trim() ||
     req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
     'unknown';
+  // Every request counts, an oversized one too: until 2026-12-26 capBody ran first and a 413 was never counted, so
+  // one address could send oversized bodies without limit (T408 audit). The container counts before it reads too.
   const refusedBy = limited(ip);
   if (refusedBy) {
-    const body = req.method === 'POST' ? await req.text().catch(() => undefined) : undefined;
+    const body = await smallBody(req, REFUSAL_PARSE_MAX);
     if (ON_VERCEL) logRateLimited(body, refusedBy);
     const answer = limitAnswer(body, {
       status: 429,
@@ -630,8 +705,10 @@ async function withLimit(incoming: Request): Promise<Response> {
       headers: { 'content-type': 'application/json', 'retry-after': '60', ...CORS_HEADERS },
     });
   }
+  const capped = await capBody(req);
+  if (capped instanceof Response) return capped;
   // The call's own store, so that its page writes at most one "not-read" line (vercelNotRead).
-  return asVercelCall(() => handleMcp(req));
+  return asVercelCall(() => handleMcp(capped));
 }
 
 export { withLimit as GET, withLimit as POST, withLimit as DELETE, handleOptions as OPTIONS };

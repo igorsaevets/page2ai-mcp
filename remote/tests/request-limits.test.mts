@@ -7,7 +7,7 @@
 // SDK 2.3.1), and then its URL was fetched.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { MAX_BATCH_MESSAGES, MAX_BODY_BYTES, MAX_MESSAGE_ELEMENTS, POST, handleMcp } from '../api/mcp.ts';
+import { MAX_BATCH_MESSAGES, MAX_BODY_BYTES, MAX_MESSAGE_DEPTH, MAX_MESSAGE_ELEMENTS, POST, handleMcp } from '../api/mcp.ts';
 
 // Counted here on its own terms, not with the code under test: every array element and object member, at any depth.
 const elements = (value: unknown): number =>
@@ -277,4 +277,66 @@ test("Vercel: a body that stops arriving midway gets the SDK's 400 for an unread
     error: { code: -32700, message: 'Parse error: the request body could not be read' },
     id: null,
   });
+});
+
+// Nesting depth counted here on its own terms: the message is level 1, and an array or object one level deeper than
+// the one that holds it. Iterative, as T408b's 4,000 levels would strain a recursive count.
+const depthOf = (value: unknown): number => {
+  let max = 0;
+  const stack: [unknown, number][] = [[value, 1]];
+  while (stack.length > 0) {
+    const [node, level] = stack.pop() as [unknown, number];
+    if (node === null || typeof node !== 'object') continue;
+    max = Math.max(max, level);
+    for (const child of Object.values(node)) stack.push([child, level + 1]);
+  }
+  return max;
+};
+
+// A 40-element request with a chain of objects under _meta's clientCapabilities.experimental, `depth` levels in all
+// (objects: the SDK checks that each experimental capability is a record).
+const nested = (method: string, id: string | number, depth: number) => {
+  const msg = message(method, id, 40);
+  const meta = msg.params._meta as Record<string, { experimental: Record<string, unknown> }>;
+  const head: Record<string, unknown> = {};
+  meta['io.modelcontextprotocol/clientCapabilities'].experimental.deep = head;
+  let inner = head;
+  // experimental is level 5 and the chain's head level 6, so `depth - 6` objects more reach `depth`.
+  for (let level = 6; level < depth; level++) {
+    const next: Record<string, unknown> = {};
+    inner.d = next;
+    inner = next;
+  }
+  assert.equal(depthOf(msg), depth);
+  return msg;
+};
+
+const TOO_DEEP = new RegExp(`nests arrays and objects more than ${MAX_MESSAGE_DEPTH} levels deep`);
+
+for (const depth of [MAX_MESSAGE_DEPTH + 1, 4_000]) {
+  test(`a tools/call nested ${depth} levels deep is refused with its id, and nothing is fetched`, async () => {
+    const res = await handleMcp(request(JSON.stringify(nested('tools/call', 31, depth)), 'tools/call'));
+    const text = await res.text();
+    // T408b measured 4,000 levels: the SDK's recursive check failed on them into HTTP 500 «Internal server error».
+    assert.equal(res.status, 200, text.slice(0, 300));
+    const reply = JSON.parse(text) as Reply;
+    assert.equal(reply.id, 31);
+    assert.equal(reply.result?.isError, true);
+    assert.match(reply.result?.content?.[0]?.text ?? '', TOO_DEEP, text.slice(0, 300));
+    assert.doesNotMatch(text, /DNS resolution failed/, 'the refused call reached a fetch');
+  });
+}
+
+test(`a tools/call nested exactly ${MAX_MESSAGE_DEPTH} levels deep passes the cap and reaches the handler (control)`, async () => {
+  const text = await (await handleMcp(request(JSON.stringify(nested('tools/call', 32, MAX_MESSAGE_DEPTH)), 'tools/call'))).text();
+  assert.match(text, /DNS resolution failed/, text.slice(0, 300));
+});
+
+test(`a tools/list nested ${MAX_MESSAGE_DEPTH + 1} levels deep is refused with -32600 and its id`, async () => {
+  const res = await handleMcp(request(JSON.stringify(nested('tools/list', 'deep-1', MAX_MESSAGE_DEPTH + 1)), 'tools/list'));
+  assert.equal(res.status, 400);
+  const reply = (await res.json()) as Reply;
+  assert.equal(reply.id, 'deep-1');
+  assert.equal(reply.error?.code, -32600);
+  assert.match(reply.error?.message ?? '', TOO_DEEP);
 });

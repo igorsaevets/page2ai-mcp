@@ -61,14 +61,15 @@ test('server.mts: a body led by a byte-order mark is read as the SDK reads it, b
     params: { name: 'page_to_markdown', arguments: { url: `https://${host}/`, timeout_ms: 2000 } },
   });
 
-  // 1. A batch of two tools/call takes the one slot on its way to refuseEarly, which refuses it whole.
+  // 1. A batch of two tools/call is refused whole before the gate (refuseMessage; until 2026-12-26 it took the one slot
+  // on its way to refuseEarly).
   const batch = await post(JSON.stringify([call(2, 'page2ai-gate-a.invalid'), call(3, 'page2ai-gate-b.invalid')]));
   assert.equal(batch.status, 200);
   const replies = (await batch.json()) as Reply[];
   assert.deepEqual(replies.map((r) => r.id), [2, 3]);
   for (const r of replies) assert.match(r.result?.content?.[0]?.text ?? '', /takes one tools\/call per request/);
 
-  // 2. A tools/call led by a byte-order mark runs, through the gate: the slot came back from the batch.
+  // 2. A tools/call led by a byte-order mark runs, through the gate: the batch left the slot free.
   const first = await (await post(withBom(JSON.stringify(call(1, 'page2ai-gate-bom.invalid'))))).text();
   assert.match(first, /DNS resolution failed/, first.slice(0, 300));
 

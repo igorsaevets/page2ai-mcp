@@ -92,8 +92,11 @@ export interface RateLimits {
   windowMs?: number;
 }
 
-// Fixed one-minute windows, as on Vercel: every request counts against the global window first, then
-// against its client's.
+// Fixed one-minute windows, as on Vercel. A client with a live window is checked against it first, so one past its own
+// limit is refused without spending the global window that every caller shares; until 2026-12-26 every request
+// counted against the global window first (the T408 audit found it on Vercel, and this is the same order). A client
+// without a live window meets the global window first and gets its own only when that passes, so address rotation
+// cannot add more than the global limit of new windows a minute.
 export class RateLimiter {
   private readonly hits = new Map<string, { count: number; resetAt: number }>();
   private globalWindow = { count: 0, resetAt: 0 };
@@ -108,12 +111,16 @@ export class RateLimiter {
   /** true when the request may go ahead. */
   take(client: Client, now = Date.now()): boolean {
     if (now > this.globalWindow.resetAt) this.globalWindow = { count: 0, resetAt: now + this.windowMs };
-    this.globalWindow.count += 1;
-    if (this.globalWindow.count > this.limits.global) return false;
-
     const limit = client.platform ? this.limits.perPlatformIp : this.limits.perIp;
     const entry = this.hits.get(client.key);
-    if (!entry || now > entry.resetAt) {
+    const live = entry !== undefined && now <= entry.resetAt;
+    if (live) {
+      entry.count += 1;
+      if (entry.count > limit) return false;
+    }
+    this.globalWindow.count += 1;
+    if (this.globalWindow.count > this.limits.global) return false;
+    if (!live) {
       // Bounded memory under address rotation: drop expired windows only, never live ones.
       if (this.hits.size > 10_000) {
         for (const [key, value] of this.hits) if (now > value.resetAt) this.hits.delete(key);
@@ -121,21 +128,23 @@ export class RateLimiter {
       this.hits.set(client.key, { count: 1, resetAt: now + this.windowMs });
       return limit >= 1;
     }
-    entry.count += 1;
-    return entry.count <= limit;
+    return true;
   }
 
   /**
    * Why take() just refused this client, and when the window that refused it ends. Call it right after a
-   * false from take(): the global window is checked first, as take() does.
+   * false from take(): the client's own live window is checked first, as take() does.
    */
   refusal(client: Client, now = Date.now()): RateRefusal {
+    const limit = client.platform ? this.limits.perPlatformIp : this.limits.perIp;
+    const entry = this.hits.get(client.key);
+    if (entry && now <= entry.resetAt && entry.count > limit) {
+      return { scope: 'client', limit, retryAfterMs: Math.max(0, entry.resetAt - now) };
+    }
     if (this.globalWindow.count > this.limits.global) {
       return { scope: 'global', limit: this.limits.global, retryAfterMs: Math.max(0, this.globalWindow.resetAt - now) };
     }
-    const limit = client.platform ? this.limits.perPlatformIp : this.limits.perIp;
-    const resetAt = this.hits.get(client.key)?.resetAt ?? now;
-    return { scope: 'client', limit, retryAfterMs: Math.max(0, resetAt - now) };
+    return { scope: 'client', limit, retryAfterMs: Math.max(0, (entry?.resetAt ?? now) - now) };
   }
 }
 

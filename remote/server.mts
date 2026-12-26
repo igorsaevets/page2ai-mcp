@@ -33,7 +33,18 @@ import {
   setRobotsUnreachablePolicy,
 } from '@page2ai/core';
 import { handlePageToMarkdown } from '@page2ai/mcp/dist/tools/page-to-markdown.js';
-import { CORS_HEADERS, SITE_ORIGIN, handleMcp, handleOptions, limitAnswer, type LimitRefusal } from './api/mcp.ts';
+import {
+  CORS_HEADERS,
+  REFUSAL_PARSE_MAX,
+  SITE_ORIGIN,
+  forbiddenOrigin,
+  handleMcp,
+  handleOptions,
+  limitAnswer,
+  originAllowed,
+  refuseMessage,
+  type LimitRefusal,
+} from './api/mcp.ts';
 import { keepNotRead, withoutUrls, type CallScope } from './lib/log-safe.mts';
 import { directoryFor, loadSigner } from './lib/web-bot-auth.mts';
 import { ClientResolver, ConcurrencyGate, RateLimiter, type Client, type RateRefusal } from './lib/limits.mts';
@@ -140,8 +151,6 @@ const clientIp = (req: IncomingMessage): string =>
 // For an answer whose request id cannot be known (an oversized body is never read): JSON-RPC says null.
 const rpcError = (code: number, message: string): string => JSON.stringify({ jsonrpc: '2.0', error: { code, message }, id: null });
 
-// The largest body whose request ids a refusal reads (a tools/call of this tool is under 10 KB).
-const REFUSAL_PARSE_MAX = 64 * 1024;
 // The refusals state facts: what refused the call and when calls are accepted again; no order to the model and no
 // other tool or server named (BL-70, Google's Connected Apps policy; until T359 they ended «Retry in …, or run the
 // local server (npx -y page2ai-mcp), which has no such limit.»).
@@ -175,9 +184,20 @@ const utf8 = new TextDecoder();
 const bodyText = (body: Buffer): string => utf8.decode(body);
 
 interface RpcInfo { method?: string; id?: unknown; toolCall: boolean; target?: string }
-const rpcInfo = (body: Buffer): RpcInfo => {
+/** The body parsed as JSON, or undefined when it does not parse (the SDK then answers it). */
+const parseBody = (body: Buffer): { value: unknown } | undefined => {
   try {
-    const message = JSON.parse(bodyText(body)) as unknown;
+    return { value: JSON.parse(bodyText(body)) as unknown };
+  } catch {
+    return undefined;
+  }
+};
+const rpcInfo = (body: Buffer): RpcInfo => {
+  const parsed = parseBody(body);
+  return parsed ? rpcInfoOf(parsed.value) : { toolCall: false, method: 'unparsed' };
+};
+const rpcInfoOf = (message: unknown): RpcInfo => {
+  try {
     const calls = (Array.isArray(message) ? message : [message]) as {
       method?: unknown; id?: unknown; params?: { arguments?: { url?: unknown } };
     }[];
@@ -200,7 +220,9 @@ const rpcInfo = (body: Buffer): RpcInfo => {
 };
 
 class BodyTooLarge extends Error {}
-// Past the cap the rest is read and dropped, so the 413 still reaches the client.
+// The body, up to `max` bytes: a declared Content-Length over it is refused unread, and any other body as soon as more
+// than `max` bytes have come. Until 2026-12-26 such a body was read to its end before the refusal (T408 audit). The
+// caller answers and hands the rest of the stream to drainThenClose.
 const readBody = (req: IncomingMessage, max: number): Promise<Buffer> =>
   new Promise((resolve, reject) => {
     const declared = Number(req.headers['content-length']);
@@ -210,13 +232,36 @@ const readBody = (req: IncomingMessage, max: number): Promise<Buffer> =>
     }
     const chunks: Buffer[] = [];
     let size = 0;
-    req.on('data', (chunk: Buffer) => {
+    const onData = (chunk: Buffer): void => {
       size += chunk.length;
-      if (size <= max) chunks.push(chunk);
-    });
-    req.on('end', () => (size > max ? reject(new BodyTooLarge()) : resolve(Buffer.concat(chunks))));
+      if (size > max) {
+        req.off('data', onData);
+        req.pause();
+        reject(new BodyTooLarge());
+        return;
+      }
+      chunks.push(chunk);
+    };
+    req.on('data', onData);
+    req.on('end', () => resolve(Buffer.concat(chunks)));
     req.on('error', reject);
   });
+
+// After an answer sent before the body ended (a 413, a refusal past REFUSAL_PARSE_MAX, a forbidden Origin) the rest of
+// the body is read and dropped for at most DRAIN_MS, and then the connection is closed: a body that keeps coming no
+// longer holds it until Node's 300 s request timeout. Such an answer carries no `Connection: close`: with it Node closes
+// the socket as soon as the answer is written, under the upload, and the reset can reach the proxy (Traefik, then
+// Cloudflare) before the answer does.
+const DRAIN_MS = 10_000;
+const drainThenClose = (req: IncomingMessage): void => {
+  if (req.complete) return;
+  const timer = setTimeout(() => req.destroy(), DRAIN_MS);
+  timer.unref();
+  const stop = (): void => clearTimeout(timer);
+  req.once('end', stop);
+  req.once('close', stop);
+  req.resume();
+};
 
 const sendText = (res: ServerResponse, status: number, body: string, headers: Record<string, string> = {}): void => {
   res.writeHead(status, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', ...headers });
@@ -292,24 +337,19 @@ const handleApi = async (req: IncomingMessage, res: ServerResponse, entry: Recor
     sendText(res, 405, 'Method not allowed\n', { allow: 'GET, POST, DELETE, OPTIONS', ...CORS_HEADERS });
     return;
   }
+  // The Origin first, on its header alone: a forbidden one costs no limit and no body read. Until 2026-12-26 it was
+  // checked in handleMcp, after the limiter and the conversion gate (T408 audit).
+  if (!originAllowed(req.headers.origin)) {
+    entry.note = 'forbidden-origin';
+    await pipeResponse(forbiddenOrigin(), res, method);
+    drainThenClose(req);
+    return;
+  }
   const client = clients.resolve(clientIp(req));
   entry.c = tagOf(client);
   if (client.platform) entry.pf = client.platform;
   if (fromGoogleUa(req)) entry.ua = 'google';
 
-  let body: Buffer | undefined;
-  if (method === 'POST') {
-    try {
-      body = await readBody(req, CONFIG.maxBody);
-    } catch (e) {
-      if (!(e instanceof BodyTooLarge)) throw e;
-      entry.note = 'body-too-large';
-      res.writeHead(413, { 'content-type': 'application/json', connection: 'close', ...CORS_HEADERS });
-      res.end(rpcError(-32600, `Request body too large (max ${CONFIG.maxBody} bytes).`));
-      req.resume();
-      return;
-    }
-  }
   const noteRpc = (info: RpcInfo): RpcInfo => {
     if (info.method) entry.rpc = info.method;
     if (info.target) entry.host = info.target;
@@ -318,24 +358,59 @@ const handleApi = async (req: IncomingMessage, res: ServerResponse, entry: Recor
   // A refusal answers every request in the body with its own id (limitAnswer in api/mcp.ts, P2A-106). It
   // costs at most one parse of a small body: past REFUSAL_PARSE_MAX (no request this tool takes comes near
   // it) the id is not read and the answer says null, so a flood of refused large bodies stays cheap.
-  const small = body !== undefined && body.length <= REFUSAL_PARSE_MAX ? body : undefined;
-  const refuse = (refusal: LimitRefusal, retryAfter: string): void => {
+  const refuse = (body: Buffer | undefined, refusal: LimitRefusal, retryAfter: string): void => {
+    const small = body !== undefined && body.length <= REFUSAL_PARSE_MAX ? body : undefined;
     const answer = limitAnswer(small === undefined ? undefined : bodyText(small), refusal);
     res.writeHead(answer.status, { 'content-type': 'application/json', 'retry-after': retryAfter, ...CORS_HEADERS });
     res.end(answer.body);
   };
+  // Every request counts before its body is read, an oversized one too: until 2026-12-26 the body was read first, to
+  // its end, and a 413 never counted (T408 audit). A refused request's body is read up to REFUSAL_PARSE_MAX only.
   if (!limiter.take(client)) {
+    let small: Buffer | undefined;
+    if (method === 'POST') {
+      try {
+        small = await readBody(req, REFUSAL_PARSE_MAX);
+      } catch (e) {
+        if (!(e instanceof BodyTooLarge)) throw e;
+      }
+    }
     if (small) noteRpc(rpcInfo(small));
     const why = limiter.refusal(client);
     const seconds = Math.max(1, Math.ceil(why.retryAfterMs / 1000));
     entry.note = 'rate-limited';
     if (why.scope === 'global') entry.scope = 'global';
-    refuse(rateLimited(why, seconds), String(seconds));
+    refuse(small, rateLimited(why, seconds), String(seconds));
+    drainThenClose(req);
     return;
   }
 
-  // Every accepted request is parsed, whatever its size: the conversion gate must see each tools/call.
-  const info = noteRpc(body ? rpcInfo(body) : { toolCall: false } as RpcInfo);
+  let body: Buffer | undefined;
+  if (method === 'POST') {
+    try {
+      body = await readBody(req, CONFIG.maxBody);
+    } catch (e) {
+      if (!(e instanceof BodyTooLarge)) throw e;
+      entry.note = 'body-too-large';
+      res.writeHead(413, { 'content-type': 'application/json', ...CORS_HEADERS });
+      res.end(rpcError(-32600, `Request body too large (max ${CONFIG.maxBody} bytes).`));
+      drainThenClose(req);
+      return;
+    }
+  }
+
+  // One parse of an accepted body, whatever its size: the conversion gate must see each tools/call, and api/mcp.ts's
+  // refusals (the element and depth caps, one tools/call a request, no html) answer before the gate, so a refused
+  // call takes no slot. Until 2026-12-26 they ran only in handleMcp, after the gate (T408 audit).
+  const parsed = body ? parseBody(body) : undefined;
+  const info = noteRpc(body
+    ? parsed ? rpcInfoOf(parsed.value) : { toolCall: false, method: 'unparsed' }
+    : { toolCall: false } as RpcInfo);
+  const early = parsed ? refuseMessage(parsed.value) : null;
+  if (early) {
+    await pipeResponse(early, res, method);
+    return;
+  }
   // Set before the gate: a client that goes away while its call waits for a slot leaves the queue.
   const abort = new AbortController();
   res.on('close', () => {
@@ -358,7 +433,7 @@ const handleApi = async (req: IncomingMessage, res: ServerResponse, entry: Recor
       }
       if (!release) {
         entry.note = 'busy';
-        refuse(BUSY, '5');
+        refuse(body, BUSY, '5');
         return;
       }
     }
@@ -418,7 +493,8 @@ const server = createServer((req, res) => {
     setImmediate(() => log({ ...entry, s: res.statusCode, ms }));
   });
   if (shuttingDown) {
-    sendText(res, 503, 'Shutting down\n', { connection: 'close', 'retry-after': '5' });
+    // With CORS, as every answer of the MCP route: a browser client reads the status and retry-after.
+    sendText(res, 503, 'Shutting down\n', { connection: 'close', 'retry-after': '5', ...CORS_HEADERS });
     return;
   }
   if (path === '/healthz') {
@@ -433,7 +509,7 @@ const server = createServer((req, res) => {
   }
   const work = path === '/api/mcp'
     ? handleApi(req, res, entry)
-    : Promise.resolve(serveStatic(req, res, path) || sendText(res, 404, 'Not found\n'));
+    : Promise.resolve(serveStatic(req, res, path) || sendText(res, 404, 'Not found\n', CORS_HEADERS));
   work.catch((e: unknown) => {
     entry.err = e instanceof Error ? e.name : 'error';
     process.stderr.write(`[page2ai-remote] ${withoutUrls(e instanceof Error ? e.stack ?? e.name : String(e))}\n`);
