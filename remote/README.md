@@ -20,9 +20,9 @@ author (on Vercel, and on a container host behind Cloudflare). The local variant
 ## Layout
 
 - `api/mcp.ts` — the Vercel function: `createMcpHandler` (mcp-handler 2.x,
-  stateless Streamable HTTP, no Redis) + in-code per-IP rate limiter.
+  stateless Streamable HTTP, no Redis) + in-code per-IP rate limiter and a 1 MiB body cap.
 - `server.mts` — the same handler as one long-lived Node process for a container (`Dockerfile`):
-  `/api/mcp`, the static pages, `/healthz`; a 1 MB body cap; per-client and global rate limits and a
+  `/api/mcp`, the static pages, `/healthz`; a 1 MiB body cap; per-client and global rate limits and a
   cap on conversions running at once (`lib/limits.mts`, `tests/limits.test.mts`), where a call that
   finds no free slot waits for one, up to 15 s, before it is refused as busy (`wait` on its request
   line); a client that goes away leaves the queue or aborts its page fetch; graceful shutdown on
@@ -40,7 +40,14 @@ author (on Vercel, and on a container host behind Cloudflare). The local variant
   answered with its own JSON-RPC id. A refused `tools/call` is a tool result with `isError` at HTTP 200
   (the model reads why and when to retry); any other request gets a JSON-RPC error at HTTP 429 (503
   when busy) with `Retry-After`; a body without a request (a notification) gets the status and a null
-  id. Only the 413 answer to an oversized body keeps a null id: that body is never read.
+  id. Only the 413 answer to an oversized body keeps a null id: that body is never parsed.
+- Request limits before any validation (both hosts, `api/mcp.ts`, `tests/request-limits.test.mts`,
+  `tests/tool-input-limit.test.mts`; GHSA-46jr-4wx8-v453): a message holding more than 10 000 array
+  elements and object members anywhere, `_meta` included, is refused the same way, without `Retry-After`
+  (a `tools/call` gets a tool result with `isError` at HTTP 200, any other request a JSON-RPC error at
+  HTTP 400). Short of that, a `tools/call` whose arguments hold more than 1 000 gets the SDK's
+  `isError` result (`maxToolInputElements`). The Vercel function also refuses a body over
+  `PAGE2AI_MAX_BODY_BYTES` (1 MiB unless set) with the container's 413, and stops reading it there.
 - `lib/platform-ranges.json` — the published egress ranges of OpenAI (ChatGPT connectors),
   Anthropic (outbound, MCP tool calls) and Google (the Connected Apps MCP guide's allowlisting
   appendix, Gemini's apps), which get a larger per-IP bucket because many users share them; refresh
