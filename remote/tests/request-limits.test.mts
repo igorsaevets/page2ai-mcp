@@ -7,7 +7,7 @@
 // SDK 2.3.1), and then its URL was fetched.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { MAX_BODY_BYTES, MAX_MESSAGE_ELEMENTS, POST, handleMcp } from '../api/mcp.ts';
+import { MAX_BATCH_MESSAGES, MAX_BODY_BYTES, MAX_MESSAGE_ELEMENTS, POST, handleMcp } from '../api/mcp.ts';
 
 // Counted here on its own terms, not with the code under test: every array element and object member, at any depth.
 const elements = (value: unknown): number =>
@@ -85,6 +85,50 @@ test('any other request over the element cap gets a JSON-RPC error at 400 with i
   assert.equal(reply.id, 'list-1');
   assert.equal(reply.error?.code, -32600);
   assert.match(reply.error?.message ?? '', new RegExp(`more than ${MAX_MESSAGE_ELEMENTS} array elements`));
+});
+
+// A JSON-RPC batch (protocol 2025-03-26), sent the way a client of that revision sends it.
+const batch = (count: number, item: (id: number) => object): Request =>
+  new Request('https://example.test/api/mcp', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+    body: JSON.stringify(Array.from({ length: count }, (_, i) => item(i + 1))),
+  });
+
+test(`the SDK refuses a batch of ${MAX_BATCH_MESSAGES + 1} messages whole: one error, a null id (the premise of MAX_BATCH_MESSAGES)`, async () => {
+  // 404 elements and members, far under the element cap: the SDK answers it.
+  const res = await handleMcp(batch(MAX_BATCH_MESSAGES + 1, (id) => ({ jsonrpc: '2.0', id, method: 'ping' })));
+  assert.equal(res.status, 400);
+  assert.deepEqual(await res.json(), {
+    jsonrpc: '2.0',
+    error: { code: -32600, message: `Invalid Request: Batch must not exceed ${MAX_BATCH_MESSAGES} messages` },
+    id: null,
+  });
+});
+
+test(`a batch of more than ${MAX_BATCH_MESSAGES} messages over the element cap gets one error with a null id, not an answer each`, async () => {
+  // 4 000 bare tools/call: 16 000 elements and members. Until 2026-12-26 each got its own isError result: 20 766 of them,
+  // in 1 MiB, drew a 5.2 MB answer, where the SDK's own refusal of the batch is 115 bytes.
+  const res = await handleMcp(batch(4000, (id) => ({ jsonrpc: '2.0', id, method: 'tools/call' })));
+  const text = await res.text();
+  assert.equal(res.status, 400, text.slice(0, 200));
+  assert.equal(res.headers.get('access-control-allow-origin'), '*');
+  assert.ok(text.length < 1000, `${text.length} bytes`);
+  const reply = JSON.parse(text) as Reply;
+  assert.equal(reply.id, null);
+  assert.equal(reply.error?.code, -32600);
+  assert.match(reply.error?.message ?? '', new RegExp(`more than ${MAX_MESSAGE_ELEMENTS} array elements`));
+});
+
+test(`a batch of ${MAX_BATCH_MESSAGES} messages over the element cap is answered message by message, in order (control)`, async () => {
+  // 100 tools/call with 100 padding elements each: 10 600 elements and members in all.
+  const res = await handleMcp(batch(MAX_BATCH_MESSAGES, (id) => ({
+    jsonrpc: '2.0', id, method: 'tools/call', params: { padding: Array<number>(100).fill(0) },
+  })));
+  assert.equal(res.status, 200);
+  const replies = (await res.json()) as Reply[];
+  assert.deepEqual(replies.map((r) => r.id), Array.from({ length: MAX_BATCH_MESSAGES }, (_, i) => i + 1));
+  assert.ok(replies.every((r) => r.result?.isError === true), JSON.stringify(replies[0]));
 });
 
 // The Vercel function (POST, withLimit). Each test comes from its own address, so the rate limit stays out of it.

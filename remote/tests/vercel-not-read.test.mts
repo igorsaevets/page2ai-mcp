@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { getFetchLogSink, type FetchLogEntry } from '@page2ai/core';
-import { asVercelCall, logRateLimited, vercelNotRead } from '../api/mcp.ts';
+import { asVercelCall, logRateLimited, MAX_BATCH_MESSAGES, vercelNotRead } from '../api/mcp.ts';
 
 const policy = new Set(
   [...readFileSync(fileURLToPath(new URL('../public/privacy.html', import.meta.url)), 'utf8')
@@ -118,6 +118,15 @@ test('rate limit: a batch gives a line per tools/call; other methods, bad JSON a
   assert.deepEqual(await lines(() => logRateLimited(JSON.stringify(noId), 'ip')), []);
   assert.deepEqual(await lines(() => logRateLimited(JSON.stringify({ ...noId, id: null }), 'ip')), []);
   assert.deepEqual(await lines(() => logRateLimited(undefined, 'ip')), []);
+});
+
+test(`rate limit: a batch of more than ${MAX_BATCH_MESSAGES} gives no line, since it is answered with one error`, async () => {
+  const calls = (count: number): string => JSON.stringify(Array.from({ length: count }, (_, i) => ({
+    jsonrpc: '2.0', id: i + 1, method: 'tools/call', params: { arguments: { url: `https://h${i + 1}.example.com/` } },
+  })));
+  assert.deepEqual(await lines(() => logRateLimited(calls(MAX_BATCH_MESSAGES + 1), 'ip')), []);
+  // Control: at the SDK's limit each tools/call gets its isError result, and its line.
+  assert.equal((await lines(() => logRateLimited(calls(MAX_BATCH_MESSAGES), 'ip'))).length, MAX_BATCH_MESSAGES);
 });
 
 test('the sink is set on Vercel only: VERCEL=1 sets it, its absence leaves none', () => {

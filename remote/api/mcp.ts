@@ -153,7 +153,8 @@ function logNotReadByHandler(url: string, result: { isError?: boolean; content: 
 // function's runtime log: the page's host and why it was not read (core's hostOnlyEntry), never its path or query,
 // and nothing about the client; public/privacy.html names every field (tests/log-keys-policy.test.mts). A
 // tools/call that this function's own rate limit refuses gets a line too (reason rate-limited, scope ip or
-// instance): since PR #90 such a refusal answers HTTP 200, so no status count shows it. As in the container, one
+// instance): since PR #90 such a refusal answers HTTP 200, so no status count shows it. One in a batch of more than
+// MAX_BATCH_MESSAGES gets none: that batch is answered with one error, at HTTP 429. As in the container, one
 // call writes at most one line, and none of the handler's own reasons after core has written one. The container
 // never sets VERCEL and keeps its own sink, set after this module loads.
 const ON_VERCEL = process.env.VERCEL === '1';
@@ -188,9 +189,10 @@ export function logRateLimited(body: string | undefined, scope: 'instance' | 'ip
   } catch {
     return;
   }
-  for (const m of Array.isArray(message) ? message : [message]) {
-    // Only what limitAnswer answers with an isError result: a tools/call that carries a usable id.
-    if (!isRequest(m) || m.method !== 'tools/call') continue;
+  for (const m of answeredRequests(message)) {
+    // Only what limitAnswer answers with an isError result: a tools/call that carries a usable id, in a body it
+    // answers request by request (a batch of more than MAX_BATCH_MESSAGES gets one error, and no line).
+    if (m.method !== 'tools/call') continue;
     const call = m as { params?: { arguments?: { url?: unknown } } };
     let site = '';
     try {
@@ -379,7 +381,8 @@ function forbiddenOrigin(): Response {
 //   PAGE2AI_MAX_TIMEOUT_MS falls back to its default, where the container refuses to start;
 // - both hosts refuse a message holding more than MAX_MESSAGE_ELEMENTS array elements and object members, wherever
 //   they are, before the SDK sees it (handleMcp): a tools/call gets a tool result with isError and any other request
-//   a JSON-RPC error at 400, each with its own id, as limitAnswer answers. A real message holds a few dozen.
+//   a JSON-RPC error at 400, each with its own id, as limitAnswer answers, and a batch of more than
+//   MAX_BATCH_MESSAGES one error with a null id, as the SDK answers it. A real message holds a few dozen.
 const BODY_OVERRIDE = Number(process.env.PAGE2AI_MAX_BODY_BYTES);
 export const MAX_BODY_BYTES = Number.isInteger(BODY_OVERRIDE) && BODY_OVERRIDE >= 1024 ? BODY_OVERRIDE : 1024 * 1024;
 export const MAX_MESSAGE_ELEMENTS = 10_000;
@@ -502,7 +505,8 @@ export async function handleMcp(req: Request): Promise<Response> {
 // do; it goes out with HTTP 200, because SDK clients turn any other status into a transport error before
 // reading the body. Any other request gets a JSON-RPC error at the refusal's own status. A body with no
 // request in it (notifications only, or JSON that does not parse) gets that status and an error with a
-// null id, as the transport spec allows for a notification the server cannot accept.
+// null id, as the transport spec allows for a notification the server cannot accept, and so does a batch
+// of more than MAX_BATCH_MESSAGES (below), which the SDK refuses whole.
 export interface LimitRefusal {
   /** HTTP status of a refusal that is not a tool result (429 rate limit, 503 busy). */
   status: number;
@@ -513,11 +517,25 @@ export interface LimitRefusal {
   toolText: string;
 }
 
+// The SDK refuses a JSON-RPC batch of more than 100 messages whole, with one error and a null id, before it runs any of
+// them (MAX_BATCH_SIZE in @modelcontextprotocol/server 2.3.1, «Upper bound on the number of messages accepted in one
+// JSON-RPC batch array»; it is not exported, so tests/request-limits.test.mts pins it). A limit here answers such a
+// batch the same way, at its own status: answered message by message, as every limit did until 2026-12-26, a 1 MiB
+// batch of 20 766 tools/call drew a 5.2 MB answer from the element cap, where the SDK's refusal is 115 bytes, and a
+// rate-limited one on Vercel wrote a "not-read" line for each of its tools/call.
+export const MAX_BATCH_MESSAGES = 100;
+
 type RequestLike = { id: string | number; method: string };
 const isRequest = (m: unknown): m is RequestLike => {
   const { id, method } = (m ?? {}) as { id?: unknown; method?: unknown };
   return typeof method === 'string' && (typeof id === 'string' || (typeof id === 'number' && Number.isFinite(id)));
 };
+
+/** The requests a limit answers one by one: none in a batch of more than MAX_BATCH_MESSAGES, which gets one error. */
+function answeredRequests(message: unknown): RequestLike[] {
+  if (!Array.isArray(message)) return isRequest(message) ? [message] : [];
+  return message.length > MAX_BATCH_MESSAGES ? [] : message.filter(isRequest);
+}
 
 export function limitAnswer(body: string | undefined, refusal: LimitRefusal): { status: number; body: string } {
   let message: unknown;
@@ -536,7 +554,7 @@ function answerRefused(message: unknown, refusal: LimitRefusal): { status: numbe
     body: JSON.stringify({ jsonrpc: '2.0', error: { code: refusal.code, message: refusal.message }, id: null }),
   };
   const batch = Array.isArray(message);
-  const requests = (batch ? (message as unknown[]) : [message]).filter(isRequest);
+  const requests = answeredRequests(message);
   if (requests.length === 0) return bare;
   const answers = requests.map((r) => r.method === 'tools/call'
     ? { jsonrpc: '2.0', id: r.id, result: { isError: true, content: [{ type: 'text', text: refusal.toolText }] } }

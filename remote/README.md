@@ -40,7 +40,9 @@ author (on Vercel, and on a container host behind Cloudflare). The local variant
   answered with its own JSON-RPC id. A refused `tools/call` is a tool result with `isError` at HTTP 200
   (the model reads why and when to retry); any other request gets a JSON-RPC error at HTTP 429 (503
   when busy) with `Retry-After`; a body without a request (a notification) gets the status and a null
-  id. Only the 413 answer to an oversized body keeps a null id: that body is never parsed.
+  id, and so does a batch of more than 100 messages (`MAX_BATCH_MESSAGES`), which the SDK refuses whole,
+  instead of an answer per message. The 413 answer to an oversized body has a null id too: that body is
+  never parsed.
 - Request limits before any validation (both hosts, `api/mcp.ts`, `tests/request-limits.test.mts`,
   `tests/tool-input-limit.test.mts`; GHSA-46jr-4wx8-v453): a message holding more than 10 000 array
   elements and object members anywhere, `_meta` included, is refused the same way, without `Retry-After`
