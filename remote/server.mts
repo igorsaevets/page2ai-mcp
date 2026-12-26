@@ -367,6 +367,10 @@ const handleApi = async (req: IncomingMessage, res: ServerResponse, entry: Recor
   // Every request counts before its body is read, an oversized one too: until 2026-12-26 the body was read first, to
   // its end, and a 413 never counted (T408 audit). A refused request's body is read up to REFUSAL_PARSE_MAX only.
   if (!limiter.take(client)) {
+    // Which window refused and when it ends, as take() just saw them: the body read below awaits, and meanwhile other
+    // requests can fill or renew the windows, so a later refusal() could name the wrong one (Copilot on PR #130).
+    const why = limiter.refusal(client);
+    const decided = performance.now();
     let small: Buffer | undefined;
     if (method === 'POST') {
       try {
@@ -376,8 +380,8 @@ const handleApi = async (req: IncomingMessage, res: ServerResponse, entry: Recor
       }
     }
     if (small) noteRpc(rpcInfo(small));
-    const why = limiter.refusal(client);
-    const seconds = Math.max(1, Math.ceil(why.retryAfterMs / 1000));
+    const left = Math.max(0, why.retryAfterMs - (performance.now() - decided));
+    const seconds = Math.max(1, Math.ceil(left / 1000));
     entry.note = 'rate-limited';
     if (why.scope === 'global') entry.scope = 'global';
     refuse(small, rateLimited(why, seconds), String(seconds));

@@ -45,7 +45,9 @@ author (on Vercel, and on a container host behind Cloudflare). The local variant
   never parsed.
 - Request limits before any validation (both hosts, `api/mcp.ts`, `tests/request-limits.test.mts`,
   `tests/tool-input-limit.test.mts`; GHSA-46jr-4wx8-v453): a message holding more than 10 000 array
-  elements and object members anywhere, `_meta` included, is refused the same way, without `Retry-After`
+  elements and object members anywhere, `_meta` included, or nesting arrays and objects more than 64 levels
+  deep (`MAX_MESSAGE_DEPTH`; deeper ones turned the SDK's recursive check into HTTP 500), is refused the
+  same way, without `Retry-After`
   (a `tools/call` gets a tool result with `isError` at HTTP 200, any other request a JSON-RPC error at
   HTTP 400). Short of that, a `tools/call` whose arguments hold more than 1 000 gets the SDK's
   `isError` result (`maxToolInputElements`). The Vercel function also refuses a body over
@@ -54,6 +56,12 @@ author (on Vercel, and on a container host behind Cloudflare). The local variant
   batch at once, for one rate-limit count and one conversion slot. One holding more is refused whole,
   in one HTTP 200 answer: each `tools/call` gets an `isError` result and any other request a JSON-RPC
   error, each with its id.
+- The order of the checks (both hosts; `tests/vercel-limit-order.test.mts`, `tests/server-order.test.mts`):
+  the Origin, then the rate limit, which counts every request (an oversized one too, and an address past
+  its own limit spends nothing shared), then the body cap (the container stops reading at the cap), then
+  the request limits above, which in the container answer before the conversion slot, so a refused call
+  never takes one. A refused request's body is read up to 64 KiB for its ids (`REFUSAL_PARSE_MAX`); the
+  container then drops the rest of an unread body for at most 10 s and closes the connection.
 - `lib/platform-ranges.json` — the published egress ranges of OpenAI (ChatGPT connectors),
   Anthropic (outbound, MCP tool calls) and Google (the Connected Apps MCP guide's allowlisting
   appendix, Gemini's apps), which get a larger per-IP bucket because many users share them; refresh
