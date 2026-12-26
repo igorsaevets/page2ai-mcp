@@ -167,10 +167,17 @@ const rateLimited = (why: RateRefusal, seconds: number): LimitRefusal => ({
 // never trusted: a Google call from an address outside the published ranges shows the list is stale.
 const fromGoogleUa = (req: IncomingMessage): boolean => req.headers['user-agent'] === 'Google';
 
+// A body as the parsers that run the call read it (mcp-handler's Request.json(), the SDK's TextDecoder): UTF-8, a
+// leading byte-order mark dropped. Buffer's toString keeps the mark, and JSON.parse fails on it: until 2026-12-26 such
+// a body was "unparsed" here, so the gate took no slot for its tools/call, which ran all the same, and a refusal could
+// not read its id (measured: with the one slot taken, a call was refused as busy and the same call after a mark ran).
+const utf8 = new TextDecoder();
+const bodyText = (body: Buffer): string => utf8.decode(body);
+
 interface RpcInfo { method?: string; id?: unknown; toolCall: boolean; target?: string }
 const rpcInfo = (body: Buffer): RpcInfo => {
   try {
-    const message = JSON.parse(body.toString('utf8')) as unknown;
+    const message = JSON.parse(bodyText(body)) as unknown;
     const calls = (Array.isArray(message) ? message : [message]) as {
       method?: unknown; id?: unknown; params?: { arguments?: { url?: unknown } };
     }[];
@@ -313,7 +320,7 @@ const handleApi = async (req: IncomingMessage, res: ServerResponse, entry: Recor
   // it) the id is not read and the answer says null, so a flood of refused large bodies stays cheap.
   const small = body !== undefined && body.length <= REFUSAL_PARSE_MAX ? body : undefined;
   const refuse = (refusal: LimitRefusal, retryAfter: string): void => {
-    const answer = limitAnswer(small?.toString('utf8'), refusal);
+    const answer = limitAnswer(small === undefined ? undefined : bodyText(small), refusal);
     res.writeHead(answer.status, { 'content-type': 'application/json', 'retry-after': retryAfter, ...CORS_HEADERS });
     res.end(answer.body);
   };
