@@ -76,7 +76,7 @@ test('control: errors core logs itself (a failed fetch, a timeout) and bad input
   assert.deepEqual(got, []);
 });
 
-test('with no sink set (the Vercel function) nothing is written and the result is unchanged', async () => {
+test('with no sink set (the function off Vercel, VERCEL unset) nothing is written and the result is unchanged', async () => {
   setFetchLogSink(undefined);
   const r = await handleHosted({ url: 'https://example.com/app' }, viaHtml(EMPTY));
   assert.equal(r.isError, undefined);

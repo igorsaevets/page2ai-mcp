@@ -155,11 +155,11 @@ const serverLogKeys = (source: string, hostOnly: ReadonlySet<string>): Found => 
       && node.arguments.length > 0 && ts.isIdentifier(node.arguments[0]) && node.arguments[0].text === 'entry') {
       found.problems.push(`fields copied into entry: ${node.getText()}`);
     }
-    // stdout: log() alone
+    // stdout and console: log() alone (api/mcp.ts writes with console.log inside its log(), T406)
     if (ts.isCallExpression(node) && isWrite(node.expression, 'stdout') && !within(node, logFn)) {
       found.problems.push(`stdout written outside log(): ${node.getText()}`);
     }
-    if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'console') {
+    if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'console' && !within(node, logFn)) {
       found.problems.push(`console used: ${node.getText()}`);
     }
     // stderr: every value it gets passes withoutUrls()
@@ -305,4 +305,19 @@ test('server.mts: the lines a running server writes hold only fields the policy 
   const seen = new Set(all.flatMap((l) => Object.keys(l)));
   assert.deepEqual([...seen].filter((k) => !documented.has(k)).sort(), []);
   for (const secret of ['private-t388', 'SECRET-T388', 'query-t388']) assert.ok(!out.includes(secret), `${secret} in the log`);
+});
+
+// P2A-147 (T406): on Vercel the function writes "not-read" lines of its own (api/mcp.ts, vercelNotRead and
+// logRateLimited); they too may hold only the fields the policy names. Read with the same parser as server.mts.
+test('every field the Vercel function can log is named in the privacy policy', () => {
+  const core = hostOnlyKeys();
+  assert.deepEqual(core.problems, []);
+  const api = serverLogKeys(read('../api/mcp.ts'), core.keys);
+  assert.deepEqual(api.problems, []);
+  // A floor: t, event, kind, reason, site, url, scope and core's not-read fields were read on 2026-12-25.
+  assert.ok(api.keys.size >= 15, `only ${api.keys.size} fields read: ${[...api.keys].join(', ')}`);
+  for (const key of ['t', 'event', 'kind', 'reason', 'site', 'url', 'scope']) {
+    assert.ok(api.keys.has(key), `${key} not read from api/mcp.ts: ${[...api.keys].join(', ')}`);
+  }
+  assert.deepEqual(compare(api.keys, policyKeys(read('../public/privacy.html'))).undocumented, []);
 });

@@ -80,9 +80,11 @@ node scripts/smoke-remote.mjs https://page2ai.igorsaevets.com/api/mcp
 
 Production endpoint: **https://page2ai.igorsaevets.com/api/mcp** (the container,
 since 2026-11-09). The Vercel deployment, **https://page2ai-mcp-remote.vercel.app/api/mcp**
-(since 2026-08-30), keeps answering while clients move: the ChatGPT plugin approved on
-that origin cannot change its host, so it stays there until a plugin on the new host is
-approved.
+(since 2026-08-30), serves the ChatGPT plugin approved on that origin, and lists its own tool
+description (`CHATGPT_DESCRIPTION` in `api/mcp.ts`, since 2026-12-25). OpenAI's documentation now
+describes moving a published plugin to another server URL by staging an MCP update on it
+(developers.openai.com/plugins/deploy/app-review, «Other changes», read 2026-12-25); until the
+plugin is moved, it stays on this origin.
 
 ## Container
 

@@ -111,8 +111,12 @@ const ptm = tools.tools.find((t) => t.name === 'page_to_markdown');
 const { createHash } = await import('node:crypto');
 const descSha = createHash('sha256').update(ptm.description, 'utf8').digest('hex').slice(0, 12);
 const OLD_COPY = cliArgs.includes('--reviewed-2026-11-03');
-assert.deepStrictEqual([descSha, ptm.description.length], OLD_COPY ? ['2b2d5ad05e9e', 996] : ['777959437edc', 953],
-  'description differs from the reviewed copy');
+// T407: a Vercel deployment (*.vercel.app, the ChatGPT plugin's server) lists its own description, api/mcp.ts
+// CHATGPT_DESCRIPTION (eaf1100907c8, 946 chars); the container and a local server list the published copy.
+// --published-copy accepts the published copy on Vercel too (a deployment built before T407).
+const ON_VERCEL_HOST = new URL(ENDPOINT).hostname.endsWith('.vercel.app') && !cliArgs.includes('--published-copy');
+const EXPECTED_DESC = OLD_COPY ? ['2b2d5ad05e9e', 996] : ON_VERCEL_HOST ? ['eaf1100907c8', 946] : ['777959437edc', 953];
+assert.deepStrictEqual([descSha, ptm.description.length], EXPECTED_DESC, 'description differs from the expected copy');
 assert.deepStrictEqual(Object.keys(ptm.inputSchema.properties ?? {}),
   ['url', 'query', 'include_images', 'include_frontmatter', 'timeout_ms'], 'input properties differ from the reviewed contract');
 assert.deepStrictEqual(ptm.inputSchema.required, ['url'], 'url must stay required');
