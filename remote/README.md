@@ -50,6 +50,10 @@ author (on Vercel, and on a container host behind Cloudflare). The local variant
   HTTP 400). Short of that, a `tools/call` whose arguments hold more than 1 000 gets the SDK's
   `isError` result (`maxToolInputElements`). The Vercel function also refuses a body over
   `PAGE2AI_MAX_BODY_BYTES` (1 MiB unless set) with the container's 413, and stops reading it there.
+  A JSON-RPC batch (protocol 2025-03-26) may hold one `tools/call`, since the SDK runs every call of a
+  batch at once, for one rate-limit count and one conversion slot. One holding more is refused whole,
+  in one HTTP 200 answer: each `tools/call` gets an `isError` result and any other request a JSON-RPC
+  error, each with its id.
 - `lib/platform-ranges.json` — the published egress ranges of OpenAI (ChatGPT connectors),
   Anthropic (outbound, MCP tool calls) and Google (the Connected Apps MCP guide's allowlisting
   appendix, Gemini's apps), which get a larger per-IP bucket because many users share them; refresh

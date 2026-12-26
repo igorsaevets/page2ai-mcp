@@ -79,10 +79,22 @@ const HTML_REFUSAL =
 // runs, stripping unknown keys: an `html` never reaches handleHosted, and 0.1.2 answered such
 // a call with a fetch of `url` instead (a check inside the handler saw nothing, T170). So it is
 // refused on the raw JSON-RPC message, and the schema the plugin was approved with stays as it is.
-function refuseHtml(message: unknown): Response | null {
-  const call = message as { id?: unknown; method?: unknown; params?: { arguments?: unknown } } | null;
+const carriesHtml = (m: unknown): boolean => {
+  const call = m as { method?: unknown; params?: { arguments?: unknown } } | null;
   const args = call?.params?.arguments;
-  if (call?.method !== 'tools/call' || args === null || typeof args !== 'object' || !('html' in args)) return null;
+  return call?.method === 'tools/call' && args !== null && typeof args === 'object' && 'html' in args;
+};
+// A batch holds one tools/call at most by the time this runs (refuseEarly): one that carries `html` has the batch
+// refused whole, the way the other batch refusals are, and gets the same isError result. Until 2026-12-26 only a
+// message on its own was checked, so a batch of that one call had its `url` fetched, as 0.1.2 did.
+const HTML_IN_BATCH: LimitRefusal = { status: 400, code: -32602, message: HTML_REFUSAL, toolText: HTML_REFUSAL };
+
+function refuseHtml(message: unknown): Response | null {
+  if (Array.isArray(message)) {
+    return message.some((m) => isRequest(m) && carriesHtml(m)) ? refused(message, HTML_IN_BATCH) : null;
+  }
+  if (!carriesHtml(message)) return null;
+  const call = message as { id?: unknown };
   return new Response(
     JSON.stringify({
       jsonrpc: '2.0',
@@ -421,8 +433,33 @@ function elementCount(value: unknown, max: number): number {
   return count;
 }
 
-// The element cap and the html refusal, on the one parse of a POST body this module makes before mcp-handler's
-// own. A body that does not parse goes on to the SDK, which answers it.
+// One tools/call per request. The SDK runs every tools/call of a JSON-RPC batch, all at once, while each limit here
+// counts requests: the rate limits (withLimit; lib/limits.mts in the container) and the container's conversion gate,
+// which takes one slot for a request (server.mts). Measured 2026-12-26 on this module: a batch of 20 tools/call ran 20
+// calls, and 4 calls to 4 hosts that each answer after 2 s took 2.8 s in all, so one request could have up to
+// MAX_BATCH_MESSAGES pages fetched and converted at once. Batches left MCP with revision 2025-06-18 («Remove support
+// for JSON-RPC batching»); a 2025-03-26 client may still send one, and its one tools/call is run as before.
+const toolCallsIn = (message: unknown): number =>
+  Array.isArray(message) ? message.filter((m) => isRequest(m) && m.method === 'tools/call').length : 0;
+
+// Facts only (BL-70): what refused the call and why.
+const tooManyToolCalls = (count: number): LimitRefusal => ({
+  status: 400,
+  code: -32600,
+  message: `Request refused: it holds ${count} tools/call, and this endpoint takes one per request.`,
+  toolText: `Page2AI's hosted endpoint refused this call: it takes one tools/call per request, and this request held ${count}.`,
+});
+
+const refused = (message: unknown, refusal: LimitRefusal): Response => {
+  const answer = answerRefused(message, refusal);
+  return new Response(answer.body, {
+    status: answer.status,
+    headers: { 'content-type': 'application/json', ...CORS_HEADERS },
+  });
+};
+
+// The element cap, the one-tools/call rule and the html refusal, on the one parse of a POST body this module makes
+// before mcp-handler's own. A body that does not parse goes on to the SDK, which answers it.
 async function refuseEarly(req: Request): Promise<Response | null> {
   if (req.method !== 'POST') return null;
   let message: unknown;
@@ -431,13 +468,9 @@ async function refuseEarly(req: Request): Promise<Response | null> {
   } catch {
     return null;
   }
-  if (elementCount(message, MAX_MESSAGE_ELEMENTS) > MAX_MESSAGE_ELEMENTS) {
-    const answer = answerRefused(message, TOO_MANY_ELEMENTS);
-    return new Response(answer.body, {
-      status: answer.status,
-      headers: { 'content-type': 'application/json', ...CORS_HEADERS },
-    });
-  }
+  if (elementCount(message, MAX_MESSAGE_ELEMENTS) > MAX_MESSAGE_ELEMENTS) return refused(message, TOO_MANY_ELEMENTS);
+  const toolCalls = toolCallsIn(message);
+  if (toolCalls > 1) return refused(message, tooManyToolCalls(toolCalls));
   return refuseHtml(message);
 }
 

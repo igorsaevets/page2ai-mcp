@@ -131,6 +131,72 @@ test(`a batch of ${MAX_BATCH_MESSAGES} messages over the element cap is answered
   assert.ok(replies.every((r) => r.result?.isError === true), JSON.stringify(replies[0]));
 });
 
+// The SDK runs every tools/call of a batch, all at once, while the limits count requests (one rate-limit count, one
+// conversion slot in the container): until 2026-12-26 a batch of 20 ran 20 calls.
+const invalidCall = (id: number) => ({
+  jsonrpc: '2.0', id, method: 'tools/call',
+  params: { name: 'page_to_markdown', arguments: { url: `https://page2ai-request-limits-${id}.invalid/`, timeout_ms: 2000 } },
+});
+
+test('a batch holding two tools/call is refused whole: each gets an isError result with its id, and nothing is fetched', async () => {
+  const res = await handleMcp(batch(2, invalidCall));
+  const text = await res.text();
+  assert.equal(res.status, 200, text.slice(0, 300));
+  assert.equal(res.headers.get('content-type'), 'application/json', text.slice(0, 300));
+  const replies = JSON.parse(text) as Reply[];
+  assert.deepEqual(replies.map((r) => r.id), [1, 2]);
+  for (const r of replies) {
+    const said = r.result?.content?.[0]?.text ?? '';
+    assert.equal(r.result?.isError, true, said);
+    assert.match(said, /takes one tools\/call per request, and this request held 2/, said);
+  }
+  assert.doesNotMatch(text, /DNS resolution failed/, 'a refused call reached a fetch');
+});
+
+test('a batch holding one tools/call is run as before (control): the call reaches the handler', async () => {
+  const res = await handleMcp(batch(1, invalidCall));
+  const text = await res.text();
+  assert.match(text, /DNS resolution failed/, text.slice(0, 300));
+});
+
+test(`a batch of more than ${MAX_BATCH_MESSAGES} messages holding two tools/call gets one error with a null id`, async () => {
+  // 2 tools/call and 99 pings: 414 elements and members, under the element cap.
+  const res = await handleMcp(batch(MAX_BATCH_MESSAGES + 1, (id) => (id <= 2 ? invalidCall(id) : { jsonrpc: '2.0', id, method: 'ping' })));
+  assert.equal(res.status, 400);
+  const reply = (await res.json()) as Reply;
+  assert.equal(reply.id, null);
+  assert.equal(reply.error?.code, -32600);
+  assert.match(reply.error?.message ?? '', /holds 2 tools\/call/);
+});
+
+// The html refusal (T170): the contract takes `url` only, and the SDK would drop an `html` and fetch the `url`.
+const htmlCall = (id: number) => ({
+  jsonrpc: '2.0', id, method: 'tools/call',
+  params: { name: 'page_to_markdown', arguments: { url: `https://page2ai-request-limits-${id}.invalid/`, html: '<p>hi</p>' } },
+});
+const HTML_REFUSED = /takes `url` only and does not convert HTML sent with the call/;
+
+test('a tools/call that carries html is refused with its id, and nothing is fetched', async () => {
+  const res = await handleMcp(request(JSON.stringify(htmlCall(5)), 'tools/call'));
+  assert.equal(res.status, 200);
+  const reply = (await res.json()) as Reply;
+  assert.equal(reply.id, 5);
+  assert.equal(reply.result?.isError, true);
+  assert.match(reply.result?.content?.[0]?.text ?? '', HTML_REFUSED);
+});
+
+test('a batch whose one tools/call carries html is refused as that call on its own is, and nothing is fetched', async () => {
+  const res = await handleMcp(batch(1, htmlCall));
+  const text = await res.text();
+  assert.equal(res.headers.get('content-type'), 'application/json', text.slice(0, 300));
+  const replies = JSON.parse(text) as Reply[];
+  assert.equal(replies.length, 1);
+  assert.equal(replies[0].id, 1);
+  assert.equal(replies[0].result?.isError, true);
+  assert.match(replies[0].result?.content?.[0]?.text ?? '', HTML_REFUSED);
+  assert.doesNotMatch(text, /DNS resolution failed/, 'the refused call reached a fetch');
+});
+
 // The Vercel function (POST, withLimit). Each test comes from its own address, so the rate limit stays out of it.
 const tooLarge = {
   jsonrpc: '2.0',
