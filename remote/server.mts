@@ -1,6 +1,7 @@
 // Node server for the hosted endpoint in a container (Dockerfile): the same handler as the Vercel
 // function (api/mcp.ts), plus what Vercel gave for free and what one long-lived process needs.
 //   /api/mcp      GET, POST, DELETE, OPTIONS (CORS preflight)
+//   /api/mcp/chatgpt  the same, listing the tool as the ChatGPT plugin knows it (CHATGPT_PATH in api/mcp.ts, BL-120)
 //   /healthz      200 without fetching anything
 //   public/       the static pages; /.well-known/openai-apps-challenge as text/plain, no-store
 //   hosted/       this host's own static files, served over public/ (Vercel serves public/ only)
@@ -34,6 +35,7 @@ import {
 } from '@page2ai/core';
 import { handlePageToMarkdown } from '@page2ai/mcp/dist/tools/page-to-markdown.js';
 import {
+  CHATGPT_PATH,
   CORS_HEADERS,
   REFUSAL_PARSE_MAX,
   SITE_ORIGIN,
@@ -460,7 +462,7 @@ const handleApi = async (req: IncomingMessage, res: ServerResponse, entry: Recor
   const scope: CallScope = { pf: client.platform ?? undefined, logged: false };
   try {
     await callScope.run(scope, async () => {
-      const response = await runWithFetchSignal(abort.signal, () => handleMcp(request));
+      const response = await runWithFetchSignal(abort.signal, () => handleMcp(request, entry.p === CHATGPT_PATH));
       await runWithFetchSignal(abort.signal, () => pipeResponse(response, res, method));
     });
   } finally {
@@ -513,7 +515,7 @@ const server = createServer((req, res) => {
     res.end(req.method === 'HEAD' ? undefined : directory.body);
     return;
   }
-  const work = path === '/api/mcp'
+  const work = path === '/api/mcp' || path === CHATGPT_PATH
     ? handleApi(req, res, entry)
     : Promise.resolve(serveStatic(req, res, path) || sendText(res, 404, 'Not found\n', CORS_HEADERS));
   work.catch((e: unknown) => {
