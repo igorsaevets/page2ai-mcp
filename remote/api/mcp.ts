@@ -511,13 +511,20 @@ export function hostedToolConfig(onVercel: boolean) {
   };
 }
 
-const mcp = createMcpHandler(
+/**
+ * The ChatGPT plugin's route on the container (BL-120, T412): the same server, listing the tool as Vercel lists it
+ * (CHATGPT_DESCRIPTION), so the published plugin keeps its tool definition when its MCP URL moves from Vercel to here.
+ * /api/mcp keeps the published copy for the Claude and Gemini directories (see CHATGPT_DESCRIPTION).
+ */
+export const CHATGPT_PATH = '/api/mcp/chatgpt';
+
+const buildHandler = (chatgpt: boolean) => createMcpHandler(
   (server) => {
     // mcp-handler 2.1.1 builds a new McpServer for each request and passes it here, so each one gets the wrapper.
     if (ON_VERCEL) logSdkToolErrors(server);
     server.registerTool(
       pageToMarkdownHostedDefinition.name,
-      hostedToolConfig(ON_VERCEL),
+      hostedToolConfig(chatgpt),
       async (args) => handleHosted(args),
     );
   },
@@ -528,6 +535,9 @@ const mcp = createMcpHandler(
     ...mcpServerOptions,
   },
 );
+const mcp = buildHandler(ON_VERCEL);
+// Vercel lists the ChatGPT copy on every path already; the container builds a second handler for CHATGPT_PATH.
+const mcpChatgpt = ON_VERCEL ? mcp : buildHandler(true);
 
 export const CORS_HEADERS = {
   'access-control-allow-origin': '*',
@@ -759,11 +769,11 @@ async function capBody(req: Request): Promise<Request | Response> {
   return new Request(req, { body: bytes });
 }
 
-export async function handleMcp(req: Request): Promise<Response> {
+export async function handleMcp(req: Request, chatgpt = false): Promise<Response> {
   if (!originAllowed(req.headers.get('origin'))) return forbiddenOrigin();
   const refusal = await refuseEarly(req);
   if (refusal) return refusal;
-  const response = await mcp(req);
+  const response = await (chatgpt ? mcpChatgpt : mcp)(req);
   const headers = new Headers(response.headers);
   for (const [key, value] of Object.entries(CORS_HEADERS)) headers.set(key, value);
   return new Response(response.body, {
