@@ -11,12 +11,13 @@
 // stops accepting, lets running requests finish for up to 25 s, and exits. One log line per request on
 // stdout with the target's hostname only: no full URLs, no page content, no client address. One more
 // line (event "not-read") for each page the server could not read, refused by the site's robots.txt or
-// failed (with api/mcp.ts: a page that came out without text, a failure of our own code), again with host names
-// only and the AI platform the call came from: core's hostOnlyEntry; privacy.html says what these lines hold, and
+// failed (with api/mcp.ts: a page that came out without text, a failure of our own code), and since T412c for every
+// other tools/call this server refused or failed to answer (api/mcp.ts's per-call lines, and this file's own
+// refusals: rate-limited, request-too-large, the caps, busy), again with host names only, the AI platform the call
+// came from and its route: core's hostOnlyEntry; privacy.html says what these lines hold, and
 // tests/log-keys-policy.test.mts fails on a field it does not name. Error text on stderr has every web
 // address cut to its host first (lib/log-safe.mts).
 // Node 24 runs this TypeScript as is (type stripping): node server.mts
-import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHmac, randomBytes } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -39,15 +40,19 @@ import {
   CORS_HEADERS,
   REFUSAL_PARSE_MAX,
   SITE_ORIGIN,
+  callStore,
+  earlyRefusal,
   forbiddenOrigin,
   handleMcp,
   handleOptions,
   limitAnswer,
+  logRateLimited,
+  logRefusedCalls,
+  logUnreadRequest,
   originAllowed,
-  refuseMessage,
   type LimitRefusal,
 } from './api/mcp.ts';
-import { keepNotRead, withoutUrls, type CallScope } from './lib/log-safe.mts';
+import { keepNotRead, withoutUrls } from './lib/log-safe.mts';
 import { directoryFor, loadSigner } from './lib/web-bot-auth.mts';
 import { ClientResolver, ConcurrencyGate, RateLimiter, type Client, type RateRefusal } from './lib/limits.mts';
 
@@ -133,8 +138,6 @@ const clients = new ClientResolver(
 );
 const limiter = new RateLimiter({ perIp: CONFIG.perIp, perPlatformIp: CONFIG.perPlatformIp, global: CONFIG.global });
 const gate = new ConcurrencyGate(CONFIG.maxConcurrent, CONFIG.perClient, CONFIG.maxWaiting);
-// The tool call a page fetch belongs to, for the "not-read" line its fetch writes (keepNotRead, lib/log-safe.mts).
-const callScope = new AsyncLocalStorage<CallScope>();
 
 // A per-process tag of the client, so one client's requests can be told apart in the log without the
 // log holding its address. The key changes on every start.
@@ -350,6 +353,10 @@ const handleApi = async (req: IncomingMessage, res: ServerResponse, entry: Recor
   const client = clients.resolve(clientIp(req));
   entry.c = tagOf(client);
   if (client.platform) entry.pf = client.platform;
+  // The request's one store (api/mcp.ts callStore, set where this route is served): every line of its call names the
+  // platform, as the request line does.
+  const call = callStore.getStore();
+  if (call && client.platform) call.pf = client.platform;
   if (fromGoogleUa(req)) entry.ua = 'google';
 
   const noteRpc = (info: RpcInfo): RpcInfo => {
@@ -378,7 +385,11 @@ const handleApi = async (req: IncomingMessage, res: ServerResponse, entry: Recor
       try {
         small = await readBody(req, REFUSAL_PARSE_MAX);
       } catch (e) {
-        if (!(e instanceof BodyTooLarge)) throw e;
+        if (!(e instanceof BodyTooLarge)) {
+          // A body that broke off: what it held is not known, so its line has no host (Copilot on PR #133).
+          logRateLimited(undefined, why.scope, true);
+          throw e;
+        }
       }
     }
     if (small) noteRpc(rpcInfo(small));
@@ -386,6 +397,9 @@ const handleApi = async (req: IncomingMessage, res: ServerResponse, entry: Recor
     const seconds = Math.max(1, Math.ceil(left / 1000));
     entry.note = 'rate-limited';
     if (why.scope === 'global') entry.scope = 'global';
+    // One line per refused tools/call (a body past REFUSAL_PARSE_MAX: one line, no host), as on Vercel (T412c).
+    const unread = method === 'POST' && small === undefined;
+    logRateLimited(small && small.length <= REFUSAL_PARSE_MAX ? bodyText(small) : undefined, why.scope, unread);
     refuse(small, rateLimited(why, seconds), String(seconds));
     drainThenClose(req);
     return;
@@ -396,8 +410,13 @@ const handleApi = async (req: IncomingMessage, res: ServerResponse, entry: Recor
     try {
       body = await readBody(req, CONFIG.maxBody);
     } catch (e) {
-      if (!(e instanceof BodyTooLarge)) throw e;
+      if (!(e instanceof BodyTooLarge)) {
+        // A body that broke off midway: Vercel's capBody writes the same line (Copilot on PR #133).
+        logUnreadRequest(400);
+        throw e;
+      }
       entry.note = 'body-too-large';
+      logUnreadRequest(413);
       res.writeHead(413, { 'content-type': 'application/json', ...CORS_HEADERS });
       res.end(rpcError(-32600, `Request body too large (max ${CONFIG.maxBody} bytes).`));
       drainThenClose(req);
@@ -412,11 +431,13 @@ const handleApi = async (req: IncomingMessage, res: ServerResponse, entry: Recor
   const info = noteRpc(body
     ? parsed ? rpcInfoOf(parsed.value) : { toolCall: false, method: 'unparsed' }
     : { toolCall: false } as RpcInfo);
-  const early = parsed ? refuseMessage(parsed.value) : null;
-  if (early) {
+  const early = parsed ? earlyRefusal(parsed.value) : null;
+  if (early && parsed) {
     // Its line says so: a refused tools/call is answered 200 with isError, and until 2026-12-26 read as a served call.
+    // Since T412c each refused tools/call also gets a line that names which rule refused it.
     entry.note = 'refused';
-    await pipeResponse(early, res, method);
+    logRefusedCalls(parsed.value, early.reason);
+    await pipeResponse(early.response, res, method);
     return;
   }
   // Set before the gate: a client that goes away while its call waits for a slot leaves the queue.
@@ -441,6 +462,7 @@ const handleApi = async (req: IncomingMessage, res: ServerResponse, entry: Recor
       }
       if (!release) {
         entry.note = 'busy';
+        if (parsed) logRefusedCalls(parsed.value, 'busy');
         refuse(body, BUSY, '5');
         return;
       }
@@ -458,13 +480,10 @@ const handleApi = async (req: IncomingMessage, res: ServerResponse, entry: Recor
     body: method === 'POST' && body ? new Uint8Array(body) : undefined,
     signal: abort.signal,
   });
-  // The handler may run the tool while its answer streams, so the scope covers both steps.
-  const scope: CallScope = { pf: client.platform ?? undefined, logged: false };
+  // The handler may run the tool while its answer streams; the request's store (callStore) covers both steps.
   try {
-    await callScope.run(scope, async () => {
-      const response = await runWithFetchSignal(abort.signal, () => handleMcp(request, entry.p === CHATGPT_PATH));
-      await runWithFetchSignal(abort.signal, () => pipeResponse(response, res, method));
-    });
+    const response = await runWithFetchSignal(abort.signal, () => handleMcp(request, entry.p === CHATGPT_PATH));
+    await runWithFetchSignal(abort.signal, () => pipeResponse(response, res, method));
   } finally {
     release?.();
   }
@@ -516,7 +535,8 @@ const server = createServer((req, res) => {
     return;
   }
   const work = path === '/api/mcp' || path === CHATGPT_PATH
-    ? handleApi(req, res, entry)
+    // One store per request (api/mcp.ts callStore): its call writes at most one "not-read" line, with the route.
+    ? callStore.run({ logged: false, p: path }, () => handleApi(req, res, entry))
     : Promise.resolve(serveStatic(req, res, path) || sendText(res, 404, 'Not found\n', CORS_HEADERS));
   work.catch((e: unknown) => {
     entry.err = e instanceof Error ? e.name : 'error';
@@ -593,12 +613,14 @@ try {
 // blocked-address: the SSRF guard and the port rule) is not a site's refusal or failure either: its
 // targets are internal addresses, which stay out of these lines. api/mcp.ts adds no-text and unexpected
 // (keepNotRead, lib/log-safe.mts). `pf` is the AI platform the call came from, as on the request line (T392:
-// before it, a failing page could not be told from a user's call or our own test). The Docker log is the only
-// store on the server; the operator copies these lines (host names only, no client tag) to his own computer.
+// before it, a failing page could not be told from a user's call or our own test), and `p` its route (T412c). The
+// request's store is api/mcp.ts's callStore, which its handler's lines and this server's refusals share (T412c), so
+// a call writes one line at most. The Docker log is the only store on the server; the operator copies these lines
+// (host names only, no client tag) to his own computer.
 setFetchLogSink((e) => {
-  const scope = callScope.getStore();
+  const scope = callStore.getStore();
   if (!keepNotRead(e, scope)) return;
-  log({ event: 'not-read', ...hostOnlyEntry(e), pf: scope?.pf });
+  log({ event: 'not-read', ...hostOnlyEntry(e), pf: scope?.pf, p: scope?.p });
 });
 
 server.listen(CONFIG.port, CONFIG.host, () => {

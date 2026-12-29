@@ -151,8 +151,16 @@
     <code>x-content-audience</code>, <code>x-content-type</code>); <code data-log-key="elapsed_ms">elapsed_ms</code>;
     <code data-log-key="user_agent">user_agent</code> (this service's own user agent);
     <code data-log-key="core">core</code> (the version of its conversion
-    library); and <code>pf</code>, the AI platform the request came from, as on the
-    request line above. These lines carry no client tag and no client IP address.
+    library); and <code>pf</code>, the AI platform the request came from, and
+    <code>p</code>, the path, as on the request line above. The same line is also
+    written for every other call this server refused or failed to answer, before or
+    without reading a page, one line per call, with the reasons and the fields
+    <code>field</code>, <code>issue</code> and <code>scheme</code> described for the
+    earlier address below; this server's own limits add <code>reason</code>
+    <code>rate-limited</code> (with <code>scope</code> <code>client</code>, one
+    address, or <code>global</code>, the whole server) and <code>busy</code> (no
+    conversion slot was free in time). These lines carry no client tag and no client
+    IP address.
   </p>
   <p>
     <strong>Lines about the server itself</strong>, when it starts or stops

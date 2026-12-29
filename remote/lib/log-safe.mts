@@ -23,13 +23,31 @@ export const withoutUrls = (text: string): string => text.replace(WEB_ADDRESS, (
 // has written a line for it: a sign-in wall or a failed fetch is already logged by core, under its own reason.
 export const HANDLER_NOT_READ_REASONS: ReadonlySet<string> = new Set(['no-text', 'unexpected']);
 
-/** The tool call a line belongs to: its AI platform, and whether a line was written for it. */
-export interface CallScope { pf?: string; logged: boolean }
+/**
+ * The request a line belongs to (one tools/call at most: a body with more is refused): its AI platform and route on
+ * the container, whether a line was written for it, whether our address policy refused its page, and its tools/call's
+ * arguments as sent: the shape of api/mcp.ts's callStore, the one store of a call on both hosts (BL-121, T412c) for
+ * core's fetch-log sink, the handler's lines and the container's own refusals (server.mts), so a call writes at most
+ * one line.
+ */
+export interface CallScope {
+  pf?: string;
+  p?: string;
+  logged: boolean;
+  /** Core refused the page by our own address policy (blocked-address), which writes no line of its own. */
+  blocked?: boolean;
+  /** The arguments of the request's tools/call, as sent: the SDK's own tool errors are classified from them. */
+  args?: unknown;
+}
 
 /** Whether a fetch-log entry becomes a "not-read" line; marks the call as logged when it does. */
 export const keepNotRead = (e: { reason: string }, scope: CallScope | undefined): boolean => {
-  // Our own address policy (the SSRF guard, the port rule) is no site's refusal, and its targets are internal.
-  if (e.reason === 'blocked-address') return false;
+  // Our own address policy (the SSRF guard, the port rule) is no site's refusal, and its targets are internal: the
+  // call is marked, and api/mcp.ts's logUnnamedError writes its line without the host.
+  if (e.reason === 'blocked-address') {
+    if (scope) scope.blocked = true;
+    return false;
+  }
   if (scope) {
     if (HANDLER_NOT_READ_REASONS.has(e.reason) && scope.logged) return false;
     scope.logged = true;
