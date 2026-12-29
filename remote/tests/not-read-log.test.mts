@@ -21,7 +21,7 @@ const freePort = async (): Promise<number> => {
   return port;
 };
 
-test('server.mts: a page not read is logged with its host name only; blocked addresses are not', async (t) => {
+test('server.mts: a page not read is logged with its host name only; a blocked address leaves no host', async (t) => {
   const port = await freePort();
   const child = spawn(process.execPath, ['server.mts'], {
     cwd: fileURLToPath(new URL('..', import.meta.url)),
@@ -74,7 +74,11 @@ test('server.mts: a page not read is logged with its host name only; blocked add
     await new Promise((r) => setTimeout(r, 50));
   }
   const notRead = lines().filter((l) => l.event === 'not-read');
-  assert.equal(notRead.length, 2, `two not-read lines, got ${notRead.length}: ${JSON.stringify(notRead)}`);
+  // T412c: the blocked call has a line of its own too (reason blocked-address, no host), as on Vercel.
+  assert.equal(notRead.length, 3, `three not-read lines, got ${notRead.length}: ${JSON.stringify(notRead)}`);
+  const blocked = notRead.filter((l) => l.reason === 'blocked-address');
+  assert.deepEqual(blocked.map((l) => [l.kind, l.site, l.url, l.p]), [['refused', '', '', '/api/mcp']]);
+  assert.ok(notRead.every((l) => l.p === '/api/mcp'), `every line names its route: ${JSON.stringify(notRead)}`);
   const entry: Record<string, unknown> = notRead.find((l) => l.site === 'page2ai-log-test.invalid') ?? {};
   assert.equal(entry.pf, undefined, 'a call from no platform names none');
   const fromPlatform = notRead.find((l) => l.site === 'page2ai-log-test-pf.invalid');

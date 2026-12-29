@@ -189,8 +189,11 @@ test('the body cap and an unread rate-limited body: one line each, no host', asy
   assert.deepEqual(await lines(() => logRateLimited(undefined, 'ip')), []);
 });
 
-test('VERCEL unset (the container): handleHosted writes no line for refused arguments or a refused address', async () => {
+// BL-121 (T412c): until T412c these lines were Vercel-only, and with VERCEL unset handleHosted wrote none.
+test('VERCEL unset (the container): handleHosted writes the same lines for refused arguments and a refused address', async () => {
   const handle = async () => toolError('Invalid input: url: only http:// and https:// addresses are accepted');
-  assert.deepEqual(await lines(() => asVercelCall(() => handleHosted({ url: 'example.com' }))), []);
-  assert.deepEqual(await lines(() => asVercelCall(() => handleHosted({ url: 'file:///C:/private-t410/x' }, handle as never))), []);
+  assert.deepEqual((await lines(() => asVercelCall(() => handleHosted({ url: 'example.com' })))).map(picked),
+    [line('refused', 'invalid-arguments', '', { field: 'url', issue: 'invalid_format' })]);
+  assert.deepEqual((await lines(() => asVercelCall(() => handleHosted({ url: 'file:///C:/private-t410/x' }, handle as never)))).map(picked),
+    [line('refused', 'not-http', '', { scheme: 'file' })]);
 });
