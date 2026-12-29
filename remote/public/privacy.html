@@ -19,7 +19,7 @@
 </head>
 <body>
   <h1>Privacy Policy</h1>
-  <p><em>Service: Page2AI MCP hosted endpoint (<code>page2ai.igorsaevets.com</code>; until the move is complete also <code>page2ai-mcp-remote.vercel.app</code>). Effective: 2026-08-30; updated 2026-12-26 (on <code>page2ai-mcp-remote.vercel.app</code> the same line is also written for every other call it refused or failed to answer, with the argument's name and the kind of fault, never its value; 2026-12-25: the lines about pages not read are written on <code>page2ai-mcp-remote.vercel.app</code> too, also for a call its rate limit refused; Vercel keeps that log for about a month, and the operator copies from it when he reads it; 2026-12-14: every field of the application's log lines is named; lines about pages not read also cover a page without readable text and a conversion that failed, and name the AI platform; a request line notes how long a conversion waited; 2026-12-06: log lines also name a site's bot check or sign-in page; 2026-12-05: the Web Bot Auth signature on requests to websites; 2026-12-02: log lines about pages the server could not read).</em></p>
+  <p><em>Service: Page2AI MCP hosted endpoint (<code>page2ai.igorsaevets.com</code>; until the move is complete also <code>page2ai-mcp-remote.vercel.app</code>). Effective: 2026-08-30; updated 2026-12-29 (<code>page2ai.igorsaevets.com</code> can keep a second copy of the lines about pages not read and of the request lines with a service note on its own disk, at most 30 days and 1&nbsp;MB, so that a restart does not erase them, and the operator copies those request lines too; 2026-12-26: on <code>page2ai-mcp-remote.vercel.app</code> the same line is also written for every other call it refused or failed to answer, with the argument's name and the kind of fault, never its value; 2026-12-25: the lines about pages not read are written on <code>page2ai-mcp-remote.vercel.app</code> too, also for a call its rate limit refused; Vercel keeps that log for about a month, and the operator copies from it when he reads it; 2026-12-14: every field of the application's log lines is named; lines about pages not read also cover a page without readable text and a conversion that failed, and name the AI platform; a request line notes how long a conversion waited; 2026-12-06: log lines also name a site's bot check or sign-in page; 2026-12-05: the Web Bot Auth signature on requests to websites; 2026-12-02: log lines about pages the server could not read).</em></p>
 
   <h2>Who operates this</h2>
   <p>
@@ -193,8 +193,27 @@
   <p>
     Server logs are rotated by size (at most about 100&nbsp;MB per service) and
     overwritten as new requests arrive. The operator copies only the lines about
-    pages not read to his own computer, to find and fix the pages the service fails
-    on, and deletes each copied line after 90 days; no other copy is kept.
+    pages not read, and the request lines that carry a service note (without their
+    client tag), to his own computer, to find and fix the pages and the calls the
+    service fails on, and deletes each copied line after 90 days; no other copy is
+    kept beyond the one described next.
+  </p>
+  <p>
+    So that a restart or a new version of the server does not erase lines the
+    operator has not copied yet, the server can keep a second copy of those two kinds
+    of line on its own disk, in a store attached to it: a line about a page not read
+    as it is written above, and a request line with a service note reduced to
+    <code>t</code>, <code>m</code>, <code>p</code>, <code>s</code>, <code>ms</code>,
+    <code>note</code>, <code>scope</code>, <code>pf</code>, <code>rpc</code>, the
+    page's hostname and <code>err</code> (no client tag). A line kept there carries
+    <code data-log-key="id">id</code>, a random name of the server's run and a count,
+    in the log too, so that a line copied twice is kept once. The store holds at most
+    the last 30 days and at most 1&nbsp;MB; the oldest lines are deleted first. When
+    the server starts, it writes the kept lines into its log once more, each inside a
+    line with <code>event</code> <code>replay</code> that holds the kept line under
+    <code data-log-key="of">of</code>, and its start line says under
+    <code data-log-key="store">store</code> whether a store is attached, how much it
+    holds, and why not when it is not.
   </p>
   <p>
     <strong><code>page2ai-mcp-remote.vercel.app</code></strong> (the earlier

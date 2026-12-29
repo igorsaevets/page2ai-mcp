@@ -50,9 +50,11 @@ import {
   logRefusedCalls,
   logUnreadRequest,
   originAllowed,
+  setLineSink,
   type LimitRefusal,
 } from './api/mcp.ts';
 import { keepNotRead, withoutUrls } from './lib/log-safe.mts';
+import { openLogStore } from './lib/log-store.mts';
 import { directoryFor, loadSigner } from './lib/web-bot-auth.mts';
 import { ClientResolver, ConcurrencyGate, RateLimiter, type Client, type RateRefusal } from './lib/limits.mts';
 
@@ -84,9 +86,16 @@ const CONFIG = {
   graceMs: intEnv('PAGE2AI_SHUTDOWN_GRACE_MS', 25_000, 0),
 };
 
+// The log store (BL-121, lib/log-store.mts): off unless its directory is a mounted volume. When it keeps a line (a
+// "not-read" line, a request line with a note), the printed line carries the same `id` as the kept copy; otherwise
+// `id` stays undefined and JSON leaves it out, so with no store every line is the one printed before.
+const store = openLogStore(process.env, (why) => log({ event: 'store', note: why }));
 const log = (entry: Record<string, unknown>): void => {
-  process.stdout.write(JSON.stringify({ t: new Date().toISOString(), ...entry }) + '\n');
+  const line = { t: new Date().toISOString(), ...entry };
+  process.stdout.write(JSON.stringify(Object.assign(line, { id: store.keep(line) })) + '\n');
 };
+// api/mcp.ts's lines (its handler's refusals and failed calls) take this same path, so the store keeps them too.
+setLineSink(log);
 
 // --- static files: read once at start (about 0.25 MB) ---------------------------------------------
 interface StaticFile { body: Buffer; type: string; cache: string }
@@ -615,8 +624,8 @@ try {
 // (keepNotRead, lib/log-safe.mts). `pf` is the AI platform the call came from, as on the request line (T392:
 // before it, a failing page could not be told from a user's call or our own test), and `p` its route (T412c). The
 // request's store is api/mcp.ts's callStore, which its handler's lines and this server's refusals share (T412c), so
-// a call writes one line at most. The Docker log is the only store on the server; the operator copies these lines
-// (host names only, no client tag) to his own computer.
+// a call writes one line at most. The Docker log holds them, and the log store a second copy when a volume is mounted
+// for it (above); the operator copies these lines (host names only, no client tag) to his own computer.
 setFetchLogSink((e) => {
   const scope = callStore.getStore();
   if (!keepNotRead(e, scope)) return;
@@ -645,5 +654,14 @@ server.listen(CONFIG.port, CONFIG.host, () => {
       fetched: (ranges as { fetched?: string }).fetched,
       openai: ranges.openai.length, anthropic: ranges.anthropic.length, google: ranges.google.length,
     },
+    // Whether a log store is attached, and how many lines it held at start (lib/log-store.mts).
+    store: store.info,
   });
+  // The kept lines once more, inside their own event so that nothing counts them as new traffic: the operator's copy
+  // takes each by its id, once. Then, once a run that may still be stopping has stopped (its grace, and some), the lines
+  // it kept after this start (an update that starts the new container before it stops the old one).
+  for (const line of store.replay()) log({ event: 'replay', of: line });
+  setTimeout(() => {
+    for (const line of store.later()) log({ event: 'replay', of: line });
+  }, CONFIG.graceMs + 5_000).unref();
 });

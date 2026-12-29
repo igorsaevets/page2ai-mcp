@@ -31,6 +31,9 @@ COPY api ./api
 COPY lib ./lib
 COPY public ./public
 COPY hosted ./hosted
+# The log store's directory (BL-121, lib/log-store.mts), the server's own: a named volume mounted here starts as a copy
+# of it, owner and mode included, so the server can append. With nothing mounted the server leaves it unused.
+RUN mkdir -p /app/log-store && chown node:node /app/log-store && chmod 700 /app/log-store
 USER node
 EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=10s --start-period=20s --retries=3 \

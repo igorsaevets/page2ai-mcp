@@ -99,3 +99,55 @@ test('server.mts: a body led by a byte-order mark is read as the SDK reads it, b
   // The refused batch's line says so; until 2026-12-26 it read as a served call (s 200, no note).
   assert.equal(lines.filter((l) => l.note === 'refused' && l.s === 200).length, 1, JSON.stringify(lines));
 });
+
+test('server.mts: a call that finds the one slot taken is answered busy and writes one busy line with its host', async (t) => {
+  const port = await freePort();
+  // One slot, no wait: of calls sent at once, those that arrive while another runs are refused as busy.
+  const child = spawn(process.execPath, ['server.mts'], {
+    cwd: fileURLToPath(new URL('..', import.meta.url)),
+    env: {
+      ...process.env, PORT: String(port), HOST: '127.0.0.1', PAGE2AI_RATE_PER_IP: '100',
+      PAGE2AI_MAX_CONCURRENT: '1', PAGE2AI_MAX_CONCURRENT_PER_CLIENT: '1', PAGE2AI_SLOT_WAIT_MS: '0',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  t.after(() => { child.kill(); });
+  let out = '';
+  child.stdout.setEncoding('utf8');
+  child.stderr.setEncoding('utf8');
+  child.stderr.on('data', (d: string) => { out += d; });
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`no 'listening' line in 30 s: ${out.slice(-400)}`)), 30_000);
+    child.stdout.on('data', (d: string) => {
+      out += d;
+      if (out.includes('"event":"listening"')) { clearTimeout(timer); resolve(); }
+    });
+    child.on('exit', (code) => { clearTimeout(timer); reject(new Error(`server exited ${code}: ${out.slice(-400)}`)); });
+  });
+  const call = async (host: string): Promise<string> => (await fetch(`http://127.0.0.1:${port}/api/mcp`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+    body: JSON.stringify({
+      jsonrpc: '2.0', id: 1, method: 'tools/call',
+      params: { name: 'page_to_markdown', arguments: { url: `https://${host}/`, timeout_ms: 2000 } },
+    }),
+  })).text();
+  let busy: string[] = [];
+  for (let round = 0; round < 3 && busy.length === 0; round++) {
+    const hosts = Array.from({ length: 8 }, (_, i) => `page2ai-busy-${round}-${i}.invalid`);
+    const answers = await Promise.all(hosts.map(async (h) => [h, await call(h)] as const));
+    busy = answers.filter(([, text]) => text.includes('Page2AI is busy')).map(([h]) => h);
+  }
+  assert.ok(busy.length > 0, 'none of 24 calls sent eight at a time found the one slot taken');
+  const seen = (): Record<string, unknown>[] => out.split('\n').filter((l) => l.startsWith('{"t"'))
+    .map((l) => JSON.parse(l) as Record<string, unknown>);
+  const busyLines = (): Record<string, unknown>[] => seen().filter((l) => l.event === 'not-read' && l.reason === 'busy');
+  const noted = (): Record<string, unknown>[] => seen().filter((l) => l.note === 'busy');
+  for (let i = 0; i < 50 && (busyLines().length < busy.length || noted().length < busy.length); i++) {
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  // One line per refused call, naming its host, its kind and its route; none for a call that ran.
+  assert.deepEqual(busyLines().map((l) => l.site).sort(), [...busy].sort(), JSON.stringify(busyLines()));
+  assert.ok(busyLines().every((l) => l.kind === 'refused' && l.url === l.site && l.p === '/api/mcp'), JSON.stringify(busyLines()));
+  assert.deepEqual(noted().map((l) => l.host).sort(), [...busy].sort(), JSON.stringify(noted()));
+});
