@@ -70,7 +70,8 @@ test('server.mts: a page not read is logged with its host name only; a blocked a
 
   // The request lines are written on 'close' (setImmediate): wait for the second one.
   const deadline = Date.now() + 10_000;
-  while (Date.now() < deadline && lines().filter((l) => l.p === '/api/mcp').length < 3) {
+  // Request lines only: since T412c the not-read lines name the route too (Copilot on PR #133).
+  while (Date.now() < deadline && lines().filter((l) => l.p === '/api/mcp' && l.m === 'POST').length < 3) {
     await new Promise((r) => setTimeout(r, 50));
   }
   const notRead = lines().filter((l) => l.event === 'not-read');

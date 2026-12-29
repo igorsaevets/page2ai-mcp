@@ -385,7 +385,11 @@ const handleApi = async (req: IncomingMessage, res: ServerResponse, entry: Recor
       try {
         small = await readBody(req, REFUSAL_PARSE_MAX);
       } catch (e) {
-        if (!(e instanceof BodyTooLarge)) throw e;
+        if (!(e instanceof BodyTooLarge)) {
+          // A body that broke off: what it held is not known, so its line has no host (Copilot on PR #133).
+          logRateLimited(undefined, why.scope, true);
+          throw e;
+        }
       }
     }
     if (small) noteRpc(rpcInfo(small));
@@ -406,7 +410,11 @@ const handleApi = async (req: IncomingMessage, res: ServerResponse, entry: Recor
     try {
       body = await readBody(req, CONFIG.maxBody);
     } catch (e) {
-      if (!(e instanceof BodyTooLarge)) throw e;
+      if (!(e instanceof BodyTooLarge)) {
+        // A body that broke off midway: Vercel's capBody writes the same line (Copilot on PR #133).
+        logUnreadRequest(400);
+        throw e;
+      }
       entry.note = 'body-too-large';
       logUnreadRequest(413);
       res.writeHead(413, { 'content-type': 'application/json', ...CORS_HEADERS });

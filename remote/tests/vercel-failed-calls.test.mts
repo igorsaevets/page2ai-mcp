@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
-import { createServer, type AddressInfo } from 'node:net';
+import { connect, createServer, type AddressInfo } from 'node:net';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -193,6 +193,8 @@ const onVercel = run(true);
 // (written when its answer closes). Before T412c the container wrote none of these lines.
 const CONTAINER_SKIPS = new Set(['a body that fails midway']); // fetch cannot send a body that breaks off
 const OPENAI_CASE = '__openai on the ChatGPT route';
+const BROKEN_CASE = '__a body that breaks off';
+const BROKEN_LIMITED_CASE = '__a rate-limited body that breaks off';
 async function runContainer(): Promise<Record<string, Outcome>> {
   const probe = createServer();
   probe.listen(0, '127.0.0.1');
@@ -247,6 +249,24 @@ async function runContainer(): Promise<Record<string, Outcome>> {
         : c.raw ?? JSON.stringify(c.body);
       results[c.label] = await send('/api/mcp', ip, body);
     }
+    // A body that breaks off midway (fetch cannot send one): a raw socket that sends half a body and goes away, once
+    // under the limit and once past it (Copilot on PR #133).
+    const broken = async (ip: string): Promise<Outcome> => {
+      const mark = out.length;
+      const before = requestLines();
+      const socket = connect(port, '127.0.0.1');
+      await once(socket, 'connect');
+      socket.write(`POST /api/mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n` +
+        `X-Real-IP: ${ip}\r\n\r\n{"jsonrpc":"2.0","id":1,`);
+      await new Promise((r) => setTimeout(r, 200));
+      socket.destroy();
+      const deadline = Date.now() + 10_000;
+      while (Date.now() < deadline && requestLines() <= before) await new Promise((r) => setTimeout(r, 20));
+      return { status: 0, answer: '', lines: out.slice(mark).split('\n').filter((l) => l.includes('"event":"not-read"')) };
+    };
+    results[BROKEN_CASE] = await broken('10.41.1.1');
+    for (let i = 0; i < 30; i++) await send('/api/mcp', '10.41.1.2', JSON.stringify({ jsonrpc: '2.0', id: i + 1, method: 'ping' }));
+    results[BROKEN_LIMITED_CASE] = await broken('10.41.1.2');
     // A call from an AI platform's published range on the ChatGPT route: its line names the platform and the route.
     const ranges = JSON.parse(readFileSync(fileURLToPath(new URL('../lib/platform-ranges.json', import.meta.url)), 'utf8')) as { openai: string[] };
     results[OPENAI_CASE] = await send('/api/mcp/chatgpt', ranges.openai[0].split('/')[0], JSON.stringify(call({ url: 'example.com' })));
@@ -304,6 +324,12 @@ for (const c of CASES) {
     }
   });
 }
+
+test('in the container, a body that breaks off writes one host-less line, under the limit and past it', () => {
+  const parse = (o: Outcome): Line[] => o.lines.map((l) => JSON.parse(l) as Line).map(picked);
+  assert.deepEqual(parse(inContainer[BROKEN_CASE]), [line('failed', 'request-unreadable', '')]);
+  assert.deepEqual(parse(inContainer[BROKEN_LIMITED_CASE]), [line('refused', 'rate-limited', '', { scope: 'client' })]);
+});
 
 test('in the container, a call from an AI platform on the ChatGPT route: its line names the platform and the route', () => {
   const got = inContainer[OPENAI_CASE];
