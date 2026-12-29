@@ -202,9 +202,17 @@ export const callStore = new AsyncLocalStorage<Call>();
 /** Runs one request as one call: the pages it fetches write at most one "not-read" line between them. */
 export const asVercelCall = <T>(fn: () => T): T => callStore.run({ logged: false, blocked: false }, fn);
 
+// The container (server.mts) hands its own writer to these lines, so that its log store keeps them as it keeps its own
+// (BL-121); this file cannot import the store's .mts module under the Vercel build. Vercel sets none.
+let lineSink: ((line: Record<string, unknown>) => void) | null = null;
+export function setLineSink(sink: ((line: Record<string, unknown>) => void) | null): void {
+  lineSink = sink;
+}
 // console.log, the output Vercel documents as a function's runtime log (docs: Vercel MCP tools, get_runtime_logs).
 const log = (entry: Record<string, unknown>): void => {
-  console.log(JSON.stringify({ t: new Date().toISOString(), ...entry }));
+  const line = { t: new Date().toISOString(), ...entry };
+  if (lineSink) lineSink(line);
+  else console.log(JSON.stringify(line));
 };
 
 /** The sink this function sets on Vercel: one "not-read" line per call, host names only. */
