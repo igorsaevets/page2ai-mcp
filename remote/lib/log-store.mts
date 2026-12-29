@@ -49,6 +49,8 @@ export interface LogStore {
   replay(): Line[];
   /** The lines other runs kept since the store opened (each returned once), oldest first. */
   later(): Line[];
+  /** Applies retention and the byte cap now (also run once an hour). */
+  maintain(): void;
 }
 
 const dayOf = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
@@ -87,6 +89,7 @@ const off = (why: string, extra: Partial<StoreInfo> = {}): LogStore => ({
   keep: () => undefined,
   replay: () => [],
   later: () => [],
+  maintain: () => {},
 });
 
 /**
@@ -184,6 +187,11 @@ export function openLogStore(env: NodeJS.ProcessEnv, note: (why: string) => void
     owner, mode, user,
   };
 
+  // The limits hold on a quiet server too: retention also runs once an hour, not only when a line is kept.
+  setInterval(() => {
+    if (writing) prune(dayOf(now()));
+  }, 3_600_000).unref();
+
   return {
     info,
     keep(line) {
@@ -194,8 +202,16 @@ export function openLogStore(env: NodeJS.ProcessEnv, note: (why: string) => void
       const file = `${day}.jsonl`;
       if (!sizes.has(file)) prune(day);
       const id = `${boot}-${++seq}`;
-      const text = JSON.stringify({ ...copy, id }) + '\n';
-      const size = sizes.get(file) ?? 0;
+      // A newline FIRST: a line a crash cut short (no newline at its end) cannot swallow the next one.
+      const text = '\n' + JSON.stringify({ ...copy, id });
+      // The size on disk, not this run's view: a run that overlaps this one writes to the same file. Between this
+      // read and the append another run can still add one line, so a day may pass its cap by a line per such run.
+      let size = 0;
+      try {
+        size = statSync(join(dir, file)).size;
+      } catch {
+        // not written yet today
+      }
       const bytes = Buffer.byteLength(text);
       if (size + bytes > DAY_MAX_BYTES) {
         tell('day-full');
@@ -209,7 +225,12 @@ export function openLogStore(env: NodeJS.ProcessEnv, note: (why: string) => void
         return undefined;
       }
       sizes.set(file, size + bytes);
+      // The store's cap holds after the append too: the oldest days go (never this one).
+      if ([...sizes.values()].reduce((a, b) => a + b, 0) > MAX_BYTES) prune(day);
       return id;
+    },
+    maintain: () => {
+      if (writing) prune(dayOf(now()));
     },
     replay: () => kept,
     later() {

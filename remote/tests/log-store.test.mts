@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -121,6 +121,42 @@ test('a full day keeps no more lines and says so once; a failed write turns the 
   assert.equal(s.keep(notRead('example.com', '2026-12-30T00:00:02.000Z')), undefined);
   assert.equal(s.keep(notRead('example.com', '2026-12-30T00:00:03.000Z')), undefined);
   assert.deepEqual(notes, ['day-full', 'write-failed: ENOENT']);
+});
+
+// The four findings of Copilot's review of PR #134; each case fails on the store as first pushed (9be85d1).
+test('a cut line spares the next; the day cap reads the disk; the byte cap holds after an append; quiet days age out', () => {
+  const day = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
+  // 1. A crash cut the last line short (no newline): the next kept line still reads back whole.
+  const d1 = tmp();
+  writeFileSync(join(d1, '2026-12-29.jsonl'), '{"t":"2026-12-29T11:00:00.000Z","event":"not-re');
+  const id = openLogStore({ PAGE2AI_LOG_STORE: d1 }, () => {}, () => NOW).keep(notRead('example.com'));
+  assert.deepEqual(openLogStore({ PAGE2AI_LOG_STORE: d1 }, () => {}, () => NOW).replay().map((l) => l.id), [id]);
+  // 2. Another run filled today's file after this one wrote to it: this run reads the size on disk, not its own view.
+  const d2 = tmp();
+  const notes: string[] = [];
+  const b = openLogStore({ PAGE2AI_LOG_STORE: d2 }, (w) => notes.push(w), () => NOW);
+  assert.ok(b.keep(notRead('example.com')));
+  appendFileSync(join(d2, '2026-12-29.jsonl'), '\n' + 'x'.repeat(DAY_MAX_BYTES - 100));
+  assert.equal(b.keep(notRead('example.com')), undefined);
+  assert.deepEqual(notes, ['day-full']);
+  // 3. Four days just under the cap together; today's lines push the store past MAX_BYTES: the oldest day goes.
+  const d3 = tmp();
+  for (const back of [4, 3, 2, 1]) writeFileSync(join(d3, `${day(NOW - back * DAY)}.jsonl`), 'x'.repeat(DAY_MAX_BYTES - 64));
+  const c = openLogStore({ PAGE2AI_LOG_STORE: d3 }, () => {}, () => NOW);
+  assert.equal(c.info.files, 4);
+  for (let i = 0; i < 4; i++) c.keep(notRead('example.com'));
+  assert.deepEqual(readdirSync(d3).sort(), [1, 2, 3].map((back) => `${day(NOW - back * DAY)}.jsonl`).reverse()
+    .concat(['2026-12-29.jsonl']).sort());
+  // 4. A day that ages out while nothing is written goes all the same (maintain(), which runs once an hour).
+  const d4 = tmp();
+  let clock = NOW;
+  writeFileSync(join(d4, `${day(NOW - (KEEP_DAYS - 1) * DAY)}.jsonl`), JSON.stringify(notRead('old.example')));
+  const q = openLogStore({ PAGE2AI_LOG_STORE: d4 }, () => {}, () => clock);
+  assert.equal(readdirSync(d4).length, 1);
+  clock = NOW + 2 * DAY;
+  q.maintain();
+  assert.deepEqual(readdirSync(d4), []);
+  for (const d of [d1, d2, d3, d4]) rmSync(d, { recursive: true, force: true });
 });
 
 // The container: server.mts over HTTP, a store directory named by PAGE2AI_LOG_STORE, then a second run on it.
