@@ -10,11 +10,25 @@ import { CHATGPT_DESCRIPTION, hostedToolConfig, pageToMarkdownHostedDefinition }
 
 const sha12 = (s: string): string => createHash('sha256').update(s, 'utf8').digest('hex').slice(0, 12);
 
-test('the container lists the src copy (777959437edc, 953 chars), which names no other tool', () => {
+// @page2ai/mcp 0.16.0 (T417): `query` comes back in page order, not «ranked by BM25», and the text-file sentence names
+// a raw GitHub README.md, not llms.txt (777959437edc, 953 chars, before it).
+test('the container lists the src copy (2373eedd4593, 947 chars), which names no other tool', () => {
   const d = pageToMarkdownHostedDefinition.description;
-  assert.deepEqual([sha12(d), d.length], ['777959437edc', 953]);
+  assert.deepEqual([sha12(d), d.length], ['2373eedd4593', 947]);
   assert.doesNotMatch(d, /browser tool/i);
   assert.match(d, /comes back as its login page or with no content\. It requests only the URL given/);
+  assert.match(d, /only the matching sections come back, in page order\./);
+  assert.doesNotMatch(d, /ranked|llms/i);
+});
+
+// The query parameter is listed by both hosts (one schema): until 0.16.0 it said the sections «are returned, ranked by
+// BM25», on the ChatGPT route too, while the endpoint returns them in page order (and the whole page when none match).
+test('both hosts describe query as it works: page order, the whole page on no match, no ranking claim', () => {
+  for (const onVercel of [true, false]) {
+    const q = (hostedToolConfig(onVercel).inputSchema as { shape: { query: { description?: string } } }).shape.query;
+    assert.match(q.description ?? '', /come back, in page order; when none matches, the whole page comes back with a note\./);
+    assert.doesNotMatch(q.description ?? '', /ranked|BM25/i);
+  }
 });
 
 test('annotations carry the title beside the hints', () => {
