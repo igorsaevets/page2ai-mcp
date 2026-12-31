@@ -5,7 +5,32 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html); while the
 major version is `0`, a minor bump may carry breaking changes.
 
-## Unreleased
+## 0.15.0 - 2026-12-31
+
+### Added
+
+- **`read_pages_with_code` (local server only).** A second tool: the model writes a short JavaScript program that
+  reads pages with `await page2ai.read(url, options)` inside a QuickJS-WASM sandbox (quickjs-emscripten-core and the
+  release-sync variant, both pinned 0.32.0; a fresh runtime per call) and returns only its result, so the pages'
+  text stays out of the model's context. Every read goes through `page_to_markdown`'s handler: the same address
+  guard, robots.txt reading, Agent Bridge path and refusals. Per call: 10 reads (3 at a time), 2 s of the program's
+  own running time (waiting for pages does not count), 64 MiB, 60 s in all, a result or an error cut at 24,000
+  characters. `PAGE2AI_CODE=off` hides it. The hosted endpoint is unchanged.
+- Measured on three multi-page tasks (README, «Reading several pages with a program»): 947, 715 and 2,417 characters
+  against 83,960, 54,273 and 39,627 for direct calls with the defaults, and 14,033, 10,888 and 7,580 with `query`
+  and `max_length: 4000`. On the third task the first program returned an empty list and took two more calls.
+
+### Notes
+
+- QuickJS's stack limit is 128 KiB: at 512 KiB an endless recursion overflowed V8's own stack under the wasm frames
+  before QuickJS raised its error. Any host-side failure now drops the module; the next call loads a fresh one.
+- A program that fills its memory stops after about 7 s (QuickJS checks the budget between bytecodes, not inside its
+  allocator), on the server's main thread.
+- Copilot's review of the pull request found that a thrown object's `toJSON`, or a replaced `JSON.stringify`,
+  `String`, `Promise.resolve` or `Promise.prototype.then`, ran outside the budget and could hang the server; the
+  wrapper now takes those built-ins before the program runs, and the program's value is read inside the budget.
+  With `query` or `start_index` a read now keeps the page's title and meta, and a read still queued when the
+  program ends is not started.
 
 ### Changed
 

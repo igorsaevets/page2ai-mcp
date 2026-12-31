@@ -1,6 +1,6 @@
 # Contributing to @page2ai/mcp
 
-Small server, one tool (`page_to_markdown`). The extraction logic lives in [@page2ai/core](https://github.com/igorsaevets/page2ai-core); improvements to extraction quality belong there, not here.
+Small server: `page_to_markdown`, plus `read_pages_with_code` on the local server (`src/tools/code-mode.ts`). The extraction logic lives in [@page2ai/core](https://github.com/igorsaevets/page2ai-core); improvements to extraction quality belong there, not here.
 
 ## Ground rules
 

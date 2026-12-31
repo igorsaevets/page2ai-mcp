@@ -1,7 +1,7 @@
 {
   "$schema": "https://context7.com/schema/context7.json",
   "projectTitle": "Page2AI MCP Server",
-  "description": "page2ai-mcp is a Model Context Protocol server with one tool, page_to_markdown, that turns a web page or its HTML into clean Markdown for LLMs. It runs locally over stdio through npx, or as a hosted Streamable HTTP endpoint for public pages. With the Agent Bridge of the Page2AI Chrome extension, the local server reads pages in the user's own browser.",
+  "description": "page2ai-mcp is a Model Context Protocol server whose tool page_to_markdown turns a web page or its HTML into clean Markdown for LLMs; the local server adds read_pages_with_code, which runs a short JavaScript program that reads several pages in a sandbox and returns only its result. It runs locally over stdio through npx, or as a hosted Streamable HTTP endpoint for public pages. With the Agent Bridge of the Page2AI Chrome extension, the local server reads pages in the user's own browser.",
   "excludeFolders": [
     ".github",
     "remote",
@@ -22,7 +22,7 @@
     "SUPPORT.md"
   ],
   "rules": [
-    "Run the server locally with `npx -y page2ai-mcp` (Node.js 20.18.1 or later). It exposes one tool, `page_to_markdown`, and needs no API key.",
+    "Run the server locally with `npx -y page2ai-mcp` (Node.js 20.18.1 or later). It exposes two tools, `page_to_markdown` and `read_pages_with_code` (`PAGE2AI_CODE=off` hides the second), and needs no API key.",
     "The hosted endpoint https://page2ai.igorsaevets.com/api/mcp (Streamable HTTP, no key) reads public pages only: it takes `url` and `query`, not `html`, and has no pagination.",
     "For a page behind a sign-in or rendered by JavaScript, pass its HTML as `html` (with its `url`), or use the Agent Bridge: extension 1.6.0 or later and PAGE2AI_BRIDGE_KEY on a local server.",
     "Pass `query` to get only the sections that match a question (BM25). A long page comes back in parts: `max_length` sets the size, `start_index` reads the next part.",
