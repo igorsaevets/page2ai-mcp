@@ -10,7 +10,11 @@
 // when or how other tools should be used» or «return system instructions through app responses»;
 // until 0.10.1 these ended «Read the page through a browser tool instead.» on the hosted endpoint.
 
-import { DEFAULT_MAX_PDF_BYTES, FetchProtectionError, PDF_MIN_NODE, SsrfBlockedError } from '@page2ai/core';
+// 0.16.0 (BL-100): no line invites a retry any more. A refusal that the same request meets again says so; a timeout
+// or a server error states what happened and leaves the next step to the caller (a model that is told «trying again
+// later may work» calls again at once, and the second call fails the same way). A robots.txt rule and a bot wall that
+// answered 200 got no line at all before.
+import { DEFAULT_MAX_PDF_BYTES, FetchProtectionError, PDF_MIN_NODE, RobotsTxtError, SsrfBlockedError } from '@page2ai/core';
 import type { FetchProtectionCode } from '@page2ai/core';
 import type { PdfState } from './pdf-settings.js';
 
@@ -61,8 +65,8 @@ const statusOf = (message: string): number | null => {
 export const nextStepForError = (e: unknown, ctx: StepContext): string | null => {
   if (e instanceof Error && e.name === 'AbortError') {
     return ctx.local
-      ? `The page did not finish loading in ${ctx.timeoutMs} ms; timeout_ms accepts up to 60000, and trying again later may work.`
-      : 'The page did not finish loading in time; trying again later may work.';
+      ? `The page did not finish loading in ${ctx.timeoutMs} ms; timeout_ms accepts up to 60000.`
+      : 'The page did not finish loading in time.';
   }
   if (!(e instanceof FetchProtectionError) && !(e instanceof SsrfBlockedError)) return null;
   const msg = e.message;
@@ -74,11 +78,26 @@ export const nextStepForError = (e: unknown, ctx: StepContext): string | null =>
   if (e instanceof SsrfBlockedError || /blocked by SSRF guard/.test(msg)) {
     return 'This tool never opens private, loopback or cloud metadata addresses, so it cannot read this one.';
   }
+  // 0.16.0 (BL-100): a Disallow rule refuses the same request every time. A Crawl-delay wait and a robots.txt that
+  // could not be read name in core's own line how long they last, so they get no line here; and none of them gets
+  // the server's other routes, which would read like a way around the site's rule.
+  if (e instanceof RobotsTxtError) {
+    return e.refusal.kind === 'disallowed'
+      ? 'This server reads and follows each site\'s robots.txt, so the same request will be refused again while the ' +
+        'site keeps this rule.'
+      : null;
+  }
   // 0.11.1 (P2A-091): core 0.4.37 refuses two answers that are not the page and names them by code, with a
   // message that carries no status and no content-type, so nothing below would give them a step. docs.jina.ai
   // answers every client that is not a browser with a text labelled `X-Human-Access: not-intended` (a prompt
   // for the reading model) while a browser gets the page; the request is the same every time, and so is the answer.
   const code = e instanceof FetchProtectionError ? e.code : undefined;
+  // 0.16.0 (BL-100): core names a bot wall by its code whatever its status. Read by status, one that answered 200 or
+  // 202 got no line, and one that answered 503 was told it might work later.
+  if (code === 'bot-wall') {
+    return 'The site\'s bot protection answered in place of the page; it answers requests that do not come from a ' +
+      `browser this way, so the same request will get the same answer.${ctx.serverFact}`;
+  }
   if (code === 'ai-document') {
     return 'Some sites answer requests that do not come from a browser with a text written for AI clients in place ' +
       `of their page, so the same request will get the same text again.${ctx.serverFact}`;
@@ -92,7 +111,8 @@ export const nextStepForError = (e: unknown, ctx: StepContext): string | null =>
   const status = statusOf(msg);
   if (status !== null && status >= 400) {
     if (status === 404 || status === 410) {
-      return `There is no page at this address (HTTP ${status}); the same request will fail again.`;
+      return `There is no page at this address (HTTP ${status}): the address may hold a typo, or the page was moved ` +
+        'or removed, and an immediate identical request is unlikely to help.';
     }
     if (status === 401) {
       return `The page needs a sign-in (HTTP 401), and this server sends no cookies or credentials, so the same request ` +
@@ -102,7 +122,8 @@ export const nextStepForError = (e: unknown, ctx: StepContext): string | null =>
       return `The site is limiting requests (HTTP 429); a request made right away is likely to be refused again.${ctx.serverFact}`;
     }
     if (status >= 500) {
-      return `The site failed to answer (HTTP ${status}); trying again later may work.${status === 503 ? ctx.serverFact : ''}`;
+      return `The site answered with a server error (HTTP ${status}), which reports a fault on the site's side.` +
+        (status === 503 ? ctx.serverFact : '');
     }
     return `The site refused the request (HTTP ${status}). Many sites refuse requests that do not come from a browser, ` +
       `so the same request will be refused again.${ctx.serverFact}`;

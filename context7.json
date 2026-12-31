@@ -25,7 +25,7 @@
     "Run the server locally with `npx -y page2ai-mcp` (Node.js 20.18.1 or later). It exposes two tools, `page_to_markdown` and `read_pages_with_code` (`PAGE2AI_CODE=off` hides the second), and needs no API key.",
     "The hosted endpoint https://page2ai.igorsaevets.com/api/mcp (Streamable HTTP, no key) reads public pages only: it takes `url` and `query`, not `html`, and has no pagination.",
     "For a page behind a sign-in or rendered by JavaScript, pass its HTML as `html` (with its `url`), or use the Agent Bridge: extension 1.6.0 or later and PAGE2AI_BRIDGE_KEY on a local server.",
-    "Pass `query` to get only the sections that match a question (BM25). A long page comes back in parts: `max_length` sets the size, `start_index` reads the next part.",
+    "Pass `query` to get only the sections that match a question, in page order (BM25 scoring, no API call). A long page comes back in parts: `max_length` sets the size, `start_index` reads the next part.",
     "llms-install.md lists the one install command per client. OpenCode 2 lists servers under `mcp.servers`, Codex CLI under `[mcp_servers.<name>]` in config.toml."
   ]
 }

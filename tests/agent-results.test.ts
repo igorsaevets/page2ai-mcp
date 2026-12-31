@@ -8,7 +8,7 @@ vi.mock('@page2ai/core', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@page2ai/core')>()),
   fetchAndConvert: ownFetch,
 }));
-import { FetchProtectionError, SsrfBlockedError, detectSignInWall, htmlToMarkdown } from '@page2ai/core';
+import { BotWallError, FetchProtectionError, RobotsTxtError, SsrfBlockedError, detectSignInWall, htmlToMarkdown } from '@page2ai/core';
 import { DEFAULT_MAX_LENGTH, cutAt, forgetKeptPages, sectionList, sectionsOf, tableHeaderAt } from '../src/tools/paging.js';
 import { LOCAL_SERVE, handlePageToMarkdown, setBridge } from '../src/tools/page-to-markdown.js';
 import { BRIDGE_OFF_REASON } from '../src/bridge/settings.js';
@@ -354,7 +354,7 @@ describe('page_to_markdown says what to do next', () => {
     ['HTTP 404 Not Found, content-type=text/html', 'There is no page at this address (HTTP 404)'],
     ['HTTP 401 Unauthorized, content-type=text/html', 'The page needs a sign-in (HTTP 401)'],
     ['HTTP 429 Too Many Requests, content-type=text/html', 'a request made right away is likely to be refused again'],
-    ['HTTP 502 Bad Gateway, content-type=text/html', 'trying again later may work.'],
+    ['HTTP 502 Bad Gateway, content-type=text/html', 'which reports a fault on the site\'s side.'],
     ['content-type "application/pdf; qs=0.001" not in accepted set', 'serves application/pdf, not a web page'],
     ['response body exceeds 10485760 bytes cap', 'larger than the 10 MB'],
     ['blocked by SSRF guard: SSRF guard blocked https://x.invalid/: DNS resolution failed for "x.invalid"', 'does not resolve'],
@@ -400,6 +400,84 @@ describe('page_to_markdown says what to do next', () => {
     expect(texts(await handlePageToMarkdown({ url }, LOCAL_SERVE))[0]!.split('\n')).toHaveLength(1);
     failWith(new FetchProtectionError(MARKDOWN_COPY, url, 'no-body'));
     expect(texts(await handlePageToMarkdown({ url }, LOCAL_SERVE))[0]!.split('\n')).toHaveLength(1);
+  });
+
+  // BL-100 (0.16.0): until 0.15.0 a timeout and a 5xx ended «trying again later may work.» (a model calls again at
+  // once, and the second call fails the same way), a 404 promised «the same request will fail again», and a robots.txt
+  // rule or a bot wall that answered 200 got no line at all. Every assertion here fails on 0.15.0's next-steps.ts.
+  const RETRY_INVITE = /again later|may work|will fail again/i;
+  const ROBOTS_URL = 'https://site.example.invalid/robots.txt';
+  const DISALLOW_STEP = 'This server reads and follows each site\'s robots.txt, so the same request will be refused ' +
+    'again while the site keeps this rule.';
+  const WALL_STEP = 'The site\'s bot protection answered in place of the page; it answers requests that do not come ' +
+    'from a browser this way, so the same request will get the same answer.';
+  const HTML_FACT = 'This server also converts a page\'s HTML passed as `html` together with its `url`.';
+
+  it.each([
+    ['HTTP 404 Not Found, content-type=text/html',
+      'There is no page at this address (HTTP 404): the address may hold a typo, or the page was moved or removed, ' +
+      'and an immediate identical request is unlikely to help.'],
+    ['HTTP 502 Bad Gateway, content-type=text/html',
+      'The site answered with a server error (HTTP 502), which reports a fault on the site\'s side.'],
+  ])('BL-100: %s states the fact and invites no retry, on both servers', async (reason, step) => {
+    failWith(new FetchProtectionError(reason, url));
+    const hosted = texts(await handlePageToMarkdown({ url }))[0]!.split('\n');
+    expect(hosted[1]).toBe(step);
+    expect(hosted[1]).not.toMatch(RETRY_INVITE);
+    expect(hosted[1]).not.toMatch(ORDER_OR_OTHER_TOOL);
+    expect(texts(await handlePageToMarkdown({ url }, LOCAL_SERVE))[0]!.split('\n')[1]).toBe(step);
+  });
+
+  it('BL-100: a 503 states the server error and, on the local server only, what else it can do', async () => {
+    failWith(new FetchProtectionError('HTTP 503 Service Unavailable, content-type=text/html', url));
+    const local = texts(await handlePageToMarkdown({ url }, LOCAL_SERVE))[0]!.split('\n')[1]!;
+    expect(local).toMatch(/^The site answered with a server error \(HTTP 503\), which reports a fault on the site's side\. /);
+    expect(local).toContain(HTML_FACT);
+    expect(local).not.toMatch(RETRY_INVITE);
+    expect(texts(await handlePageToMarkdown({ url }))[0]!.split('\n')[1]).toBe(
+      'The site answered with a server error (HTTP 503), which reports a fault on the site\'s side.');
+  });
+
+  it('BL-100: a timeout states the time and invites no retry, on both servers', async () => {
+    failWith(Object.assign(new Error('This operation was aborted'), { name: 'AbortError' }));
+    const local = texts(await handlePageToMarkdown({ url, timeout_ms: 2000 }, LOCAL_SERVE))[0]!.split('\n');
+    expect(local[1]).toBe('The page did not finish loading in 2000 ms; timeout_ms accepts up to 60000.');
+    const hosted = texts(await handlePageToMarkdown({ url }))[0]!.split('\n');
+    expect(hosted[1]).toBe('The page did not finish loading in time.');
+    expect(hosted[1]).not.toMatch(ORDER_OR_OTHER_TOOL);
+  });
+
+  it('BL-100: a robots.txt Disallow rule says the same request will be refused again, and names no other route', async () => {
+    failWith(new RobotsTxtError({
+      kind: 'disallowed', robotsUrl: ROBOTS_URL, target: '/page', agent: '*', rule: { allow: false, path: '/', line: 2 },
+    }, url));
+    const local = texts(await handlePageToMarkdown({ url }, LOCAL_SERVE))[0]!.split('\n');
+    expect(local[0]).toContain('disallows /page for Page2AI');
+    expect(local.slice(1)).toEqual([DISALLOW_STEP]);
+    expect(texts(await handlePageToMarkdown({ url }))[0]!.split('\n').slice(1)).toEqual([DISALLOW_STEP]);
+  });
+
+  it('BL-100: a Crawl-delay wait keeps core\'s own line, which says how long it lasts, and gets no line after it', async () => {
+    failWith(new RobotsTxtError({
+      kind: 'crawl-delay', robotsUrl: ROBOTS_URL, target: '/page', agent: '*', crawlDelaySeconds: 10, retryAfterMs: 7000,
+    }, url));
+    const local = texts(await handlePageToMarkdown({ url }, LOCAL_SERVE))[0]!.split('\n');
+    expect(local).toHaveLength(1);
+    expect(local[0]).toContain('the next free start is 7 s away');
+  });
+
+  it.each([
+    [200, 'OK', 'client-challenge', 'a page that says to enable JavaScript'],
+    [202, 'Accepted', 'aws-waf-challenge', 'x-amzn-waf-action: challenge'],
+    [503, 'Service Unavailable', 'cloudflare-challenge', 'cf-mitigated: challenge'],
+  ] as const)('BL-100: a bot wall that answered %i gets the bot-wall line, not a status line', async (status, text, kind, evidence) => {
+    failWith(new BotWallError({ kind, evidence }, status, text, url));
+    const local = texts(await handlePageToMarkdown({ url }, LOCAL_SERVE))[0]!.split('\n');
+    expect(local[0]).toContain(`HTTP ${status} ${text}: `);
+    expect(local[1]).toBe(`${WALL_STEP} ${HTML_FACT}`);
+    const hosted = texts(await handlePageToMarkdown({ url }))[0]!.split('\n');
+    expect(hosted.slice(1)).toEqual([WALL_STEP]);
+    expect(hosted[1]).not.toMatch(ORDER_OR_OTHER_TOOL);
   });
 
   it('names the address guard for a blocked address and a larger timeout_ms for a slow page', async () => {

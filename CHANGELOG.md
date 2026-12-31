@@ -5,6 +5,35 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html); while the
 major version is `0`, a minor bump may carry breaking changes.
 
+## 0.16.0 - 2026-12-31
+
+### Changed
+
+- **`query` is described as it works.** The tool description and the `query` parameter said the matching sections
+  come back «ranked by BM25»; they are scored with BM25 and come back in page order (the note of a local result lists
+  the sections that did not fit, best first), and when no section matches the page comes back unfiltered, with a
+  note. The local and the hosted definitions say so; so do `context7.json` and the hosted plugin's skill.
+- **The descriptions no longer name llms.txt.** The sentence on text files keeps «such as a raw GitHub README.md».
+  Page2AI reads the page it is given and never looks for an llms.txt in its place.
+- The hosted definition this package exports changes with both (sha256 prefix `2373eedd4593`, 947 characters;
+  before `777959437edc`, 953). A server that lists it shows clients a new description.
+- **No refusal invites a retry.** A timeout says how long the page had (`timeout_ms accepts up to 60000` on the local
+  server) and a 5xx that the site reports a fault on its side; neither ends «trying again later may work» any more,
+  which made a model call again at once and fail the same way. A 404 or 410 says the address may hold a typo or the
+  page was moved or removed and that an immediate identical request is unlikely to help, instead of «the same
+  request will fail again».
+- `@page2ai/core` ^0.5.9 (was ^0.5.4) for the server and the `page2ai` CLI: values inside popover buttons stay in the
+  text (P2A-148), and a cached older core cannot be kept with this release.
+
+### Added
+
+- A robots.txt Disallow rule now gets a line of its own: this server follows robots.txt, so the same request will be
+  refused again while the site keeps the rule. It names no other route to the page. A Crawl-delay wait and an
+  unreadable robots.txt keep core's line, which says how long they last.
+- A bot wall gets its own line whatever its status: the site's bot protection answered in place of the page, so the
+  same request will get the same answer (on the local server, followed by what else it can do). Read by status
+  before, one that answered 200 or 202 got no line and one that answered 503 was told it might work later.
+
 ## 0.15.0 - 2026-12-31
 
 ### Added
