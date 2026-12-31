@@ -17,6 +17,13 @@ import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import { Server } from '@modelcontextprotocol/server';
 import { LOCAL_SERVE, handlePageToMarkdown, pageToMarkdownDefinitionFor, setBridge } from './tools/page-to-markdown.js';
 import { PDF_SWITCH_ENV, pdfStateAtStart } from './tools/pdf-settings.js';
+import {
+  CODE_SWITCH_ENV,
+  CODE_TOOL_NAME,
+  codeToolOn,
+  handleReadPagesWithCode,
+  readPagesWithCodeDefinition,
+} from './tools/code-mode.js';
 import { BridgeServer } from './bridge/server.js';
 import { DEFAULT_BRIDGE_PORT, BRIDGE_PORT_RANGE } from './bridge/protocol.js';
 import { BRIDGE_KEY_ENV, parseBridgeKeys } from './bridge/keys.js';
@@ -64,11 +71,24 @@ log(PDF_STATE.read
 const LOCAL = { ...LOCAL_SERVE, pdf: PDF_STATE };
 const TOOL_DEFINITION = pageToMarkdownDefinitionFor(PDF_STATE);
 
+// read_pages_with_code (0.15.0): listed unless PAGE2AI_CODE=off. Its reads go through the same handler with the same
+// options as a direct call, except the page size: a program gets the whole page unless it passes max_length.
+const CODE_ON = codeToolOn(process.env);
+log(CODE_ON
+  ? `${CODE_TOOL_NAME}: on (programs read pages in a QuickJS sandbox); ${CODE_SWITCH_ENV}=off hides it`
+  : `${CODE_TOOL_NAME}: off (${CODE_SWITCH_ENV}=off)`);
+const { defaultMaxLength: _pageSize, ...CODE_READ } = LOCAL;
+const readForCode = (args: Record<string, unknown>) => handlePageToMarkdown(args, CODE_READ);
+
 const INSTRUCTIONS =
   'Page2AI reads web pages as clean Markdown. Use page_to_markdown when a task needs the text of a web ' +
   `page (documentation, an article, a README, a reference page)${PDF_STATE.read ? ' or of a PDF with a text layer' : ''}, ` +
   'or Markdown from HTML you already have, e.g. from a browser tool. A long page comes back in parts with a list of ' +
-  'its sections to jump to; when a site refuses the server, the result says why.';
+  'its sections to jump to; when a site refuses the server, the result says why.' +
+  (CODE_ON
+    ? ` When a task needs two or more pages, or a few facts from a long one, ${CODE_TOOL_NAME} runs a short ` +
+      'JavaScript program that reads them with page2ai.read() and returns only what the program returns.'
+    : '');
 
 // Called once per connection by serveStdio, after the era is known. Registration
 // is identical for both eras — the SDK adapts the wire format underneath.
@@ -93,7 +113,7 @@ const buildServer = (): Server => {
   );
 
   server.setRequestHandler('tools/list', async () => ({
-    tools: [TOOL_DEFINITION],
+    tools: CODE_ON ? [TOOL_DEFINITION, readPagesWithCodeDefinition] : [TOOL_DEFINITION],
   }));
 
   server.setRequestHandler('tools/call', async (request) => {
@@ -101,6 +121,9 @@ const buildServer = (): Server => {
     const toolArgs = request.params.arguments ?? {};
     if (toolName === 'page_to_markdown') {
       return handlePageToMarkdown(toolArgs, LOCAL);
+    }
+    if (toolName === CODE_TOOL_NAME && CODE_ON) {
+      return handleReadPagesWithCode(toolArgs, readForCode);
     }
     return {
       isError: true,

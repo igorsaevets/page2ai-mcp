@@ -34,8 +34,10 @@
     "access": "public"
   },
   "dependencies": {
+    "@jitl/quickjs-wasmfile-release-sync": "0.32.0",
     "@modelcontextprotocol/server": "^2.0.0",
     "@page2ai/core": "^0.5.4",
+    "quickjs-emscripten-core": "0.32.0",
     "unpdf": "3.0.0",
     "ws": "^8.23.1",
     "zod": "^4.2.0"
