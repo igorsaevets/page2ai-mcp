@@ -19,7 +19,7 @@ describe('hosted page_to_markdown = the contract reviewed for the ChatGPT plugin
   // 0.16.0 (BL-107, BL-118): 777959437edc (953 chars) said `query` results come back «ranked by BM25» (they come back
   // in page order) and named llms.txt as a text file it returns (the owner's rule of 2026-10-17: llms.txt named
   // nowhere). The container lists this copy to Claude and Gemini once remote/ runs 0.16.0, a material description
-  // change under the Anthropic Software Directory Policy 3.H (BL-102); krokit's gate pin G2 moves with it.
+  // change under the Anthropic Software Directory Policy 3.H (BL-102); the deploy gate's parity pin moves with it.
   it('keeps the reviewed description byte for byte', () => {
     const d = pageToMarkdownHostedDefinition.description;
     expect([sha12(d), d.length]).toEqual(['2373eedd4593', 947]);
