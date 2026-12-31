@@ -232,13 +232,21 @@ const PRELUDE = `(() => {
 const FUNCTION_START = /^(async\b|function\b|\(\s*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)/;
 
 // The user's first line stays line 1 of the evaluated source, so QuickJS's line numbers are the program's own.
+// The wrapper's first statements run before any of the program's own code and take the built-ins it needs, so a
+// program that replaces JSON, String, Reflect or Promise.prototype.then cannot get code of its own run outside its
+// running-time budget (Copilot on PR #135): the result is always a string or undefined, and it reaches the host
+// through DONE_HOOK, called from the sandbox's own job queue, inside the budget. The program's line 1 stays line 1.
+const DONE_HOOK = '__p2a_done';
 const wrap = (code: string, asFunction: boolean): string => {
   const fn = asFunction ? `(${code.trim().replace(/;+\s*$/, '')}\n)` : `(async () => {${code}\n})`;
-  return `(async () => { const __main = ${fn};` +
+  return '(() => { const __then = Promise.prototype.then, __apply = Reflect.apply, __stringify = JSON.stringify,' +
+    ` __String = String, __done = globalThis.${DONE_HOOK}; delete globalThis.${DONE_HOOK};` +
+    ` const __run = async () => { const __main = ${fn};` +
     ' if (typeof __main !== \'function\') throw new TypeError(\'code must be the body of a function or an async function\');' +
     ' const __value = await __main();' +
     ' if (__value === undefined || typeof __value === \'string\') return __value;' +
-    ' const __json = JSON.stringify(__value, null, 2); return __json === undefined ? String(__value) : __json; })()';
+    ' const __json = __stringify(__value, null, 2); return __json === undefined ? __String(__value) : __json; };' +
+    ' __apply(__then, __run(), [(v) => { __done(1, v); }, (e) => { __done(0, e); }]); })()';
 };
 
 let quickjs: Promise<QuickJSWASMModule> | null = null;
@@ -279,7 +287,7 @@ const describe = (vm: QuickJSContext, h: QuickJSHandle, userLines = Number.MAX_S
         : '';
       return stack ? `${head}\n${stack}` : head;
     }
-    return String(d);
+    return String(d) || 'a thrown value that could not be read';
   } catch (e) {
     return `an error that could not be read (${e instanceof Error ? e.message : String(e)})`;
   }
@@ -461,6 +469,9 @@ Promise<CallToolResult> => {
       await acquire();
       let result: ReadOk | ReadFail;
       try {
+        // A read still queued when the program ended does not start: its page would be fetched for nobody, and the
+        // fetch would outlast the call (Copilot on PR #135). Inside the try, so finally hands its slot on.
+        if (over || closed || poisoned) return;
         result = await readOne(url, options, read, limits);
       } catch (e) {
         result = { ok: false, url, error: `page2ai.read: ${e instanceof Error ? e.message : String(e)}` };
@@ -527,18 +538,37 @@ Promise<CallToolResult> => {
   function startProgram(): void {
     const prelude = guest(() => vm.evalCode(PRELUDE, 'page2ai-prelude.js'));
     if (prelude.error) {
-      const err = describe(vm, prelude.error);
+      const err = guest(() => describe(vm, prelude.error));
       prelude.error.dispose();
       end({ kind: 'error', text: `${CODE_TOOL_NAME}: the sandbox's setup failed: ${err}` });
       return;
     }
     prelude.value.dispose();
+    // The wrapper reports the program's end here. It is called from the sandbox's job queue, so reading the value
+    // (a thrown object's toJSON or getters included) runs inside the program's running-time budget.
+    const done = vm.newFunction(DONE_HOOK, (okH, valueH) => {
+      if (over || closed || poisoned) return;
+      try {
+        if (vm.getNumber(okH) !== 1) {
+          end(failure(programError(valueH)));
+          return;
+        }
+        const kind = vm.typeof(valueH);
+        if (kind === 'undefined') end({ kind: 'value', text: undefined });
+        else if (kind === 'string') end({ kind: 'value', text: vm.getString(valueH) });
+        else end({ kind: 'error', text: `${CODE_TOOL_NAME}: the program's result could not be read (a ${kind}).` });
+      } catch (e) {
+        hostFailure(e);
+      }
+    });
+    vm.setProp(vm.global, DONE_HOOK, done);
+    done.dispose();
     const modes = FUNCTION_START.test(code.trim()) ? [true, false] : [false];
     let firstError: string | null = null;
     for (const asFunction of modes) {
       const r = guest(() => vm.evalCode(wrap(code, asFunction), 'program.js'));
       if (r.error) {
-        const err = programError(r.error);
+        const err = guest(() => programError(r.error));
         r.error.dispose();
         firstError ??= err;
         // A SyntaxError means it did not compile: nothing ran, so the next reading of the code is safe to try.
@@ -548,36 +578,8 @@ Promise<CallToolResult> => {
           : failure(err));
         return;
       }
-      const main = r.value;
-      // Every callback that touches the sandbox catches: a throw in a promise callback would be an unhandled
-      // rejection, and Node ends the process on one.
-      vm.resolvePromise(main).then((settled) => {
-        if (closed || poisoned) {
-          try {
-            if (!poisoned) settled.dispose();
-          } catch {
-            // the context is gone already
-          }
-          return;
-        }
-        try {
-          if (settled.error) {
-            const err = programError(settled.error);
-            settled.error.dispose();
-            end(failure(err));
-            return;
-          }
-          const v = settled.value;
-          try {
-            end({ kind: 'value', text: vm.typeof(v) === 'undefined' ? undefined : vm.getString(v) });
-          } finally {
-            v.dispose();
-          }
-        } catch (e) {
-          hostFailure(e);
-        }
-      }).catch(hostFailure);
-      main.dispose();
+      // The wrapper's own value is undefined: the program's end comes through DONE_HOOK.
+      r.value.dispose();
       runJobs();
       return;
     }
@@ -603,7 +605,14 @@ Promise<CallToolResult> => {
   const footer = `Ran ${seconds} s; page2ai.read calls: ${stats.reads}` +
     `${stats.failed ? ` (${stats.failed} could not read their page)` : ''}.`;
   const logBlock = logs.length > 0 ? [`console output:\n${logs.join('\n')}`] : [];
-  if (o.kind === 'error') return textResult([o.text, ...logBlock, footer], true);
+  // Every text a program shapes keeps to resultChars, a thrown message included (Copilot on PR #135).
+  const capped = (text: string, what: string, hint: string): string => text.length > limits.resultChars
+    ? `${cut(text, limits.resultChars)}\n--- TRUNCATED: ${what} ${n(text.length)} characters and this tool returns ` +
+      `at most ${n(limits.resultChars)}. ${hint} ---`
+    : text;
+  if (o.kind === 'error') {
+    return textResult([capped(o.text, 'the error ran to', 'Throw a short message, not the page text.'), ...logBlock, footer], true);
+  }
   if (o.text === undefined) {
     if (logs.length > 0) return textResult(['The program returned nothing; its console output follows.', ...logBlock, footer]);
     return textResult([
@@ -611,10 +620,7 @@ Promise<CallToolResult> => {
       footer,
     ], true);
   }
-  const body = o.text.length > limits.resultChars
-    ? `${cut(o.text, limits.resultChars)}\n--- TRUNCATED: the program returned ${n(o.text.length)} characters and this ` +
-      `tool returns at most ${n(limits.resultChars)}. Return less: only the fields, lines or slices you need. ---`
-    : o.text;
+  const body = capped(o.text, 'the program returned', 'Return less: only the fields, lines or slices you need.');
   return textResult([body, ...logBlock, footer]);
 };
 

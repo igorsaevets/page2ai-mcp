@@ -31,7 +31,8 @@ const session = async (vars, requests) => {
   const waitFor = async (id) => {
     const deadline = Date.now() + 30_000;
     while (Date.now() < deadline) {
-      for (const line of out.split('\n')) {
+      // Only whole lines: a pipe chunk can end inside a JSON-RPC message, whose rest arrives in the next chunk.
+      for (const line of out.split('\n').slice(0, -1)) {
         if (!line.trim()) continue;
         try {
           const m = JSON.parse(line);

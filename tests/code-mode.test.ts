@@ -273,6 +273,66 @@ describe(`${CODE_TOOL_NAME} — the sandbox holds nothing of the host (negative 
   });
 });
 
+describe(`${CODE_TOOL_NAME} — a hostile program stays inside its budget (Copilot's review of PR #135)`, () => {
+  it('a thrown object whose toJSON never ends is stopped, not left to hang the server', async () => {
+    const t0 = Date.now();
+    const r = await run('throw { toJSON() { while (true) {} } }');
+    expect(Date.now() - t0).toBeLessThan(3_000);
+    expect(r.isError).toBe(true);
+  }, 15_000);
+
+  it('replacing JSON.stringify, String, Promise.resolve or Promise.prototype.then does not reach the host', async () => {
+    const t0 = Date.now();
+    const loop = '() => ({ toString() { while (true) {} } })';
+    const r = await run(`JSON.stringify = ${loop}; String = ${loop}; return { a: 1 }`);
+    expect(JSON.parse(first(r))).toEqual({ a: 1 });
+    const p = await run('Promise.resolve = () => { while (true) {} }; Promise.prototype.then = function () { while (true) {} }; return "ok"');
+    expect(first(p)).toBe('ok');
+    expect(Date.now() - t0).toBeLessThan(3_000);
+  }, 15_000);
+
+  it('a long thrown message is cut at resultChars like a returned value', async () => {
+    const r = await run('throw new Error("x".repeat(30000))');
+    expect(r.isError).toBe(true);
+    expect(first(r)).toContain('--- TRUNCATED: the error ran to 30,');
+    expect(first(r).length).toBeLessThan(CODE_LIMITS.resultChars + 300);
+  });
+
+  it('reads still queued when the program ends are never started', async () => {
+    const s = stub({ delay: 20 });
+    const r = await run('for (let i = 0; i < 5; i++) page2ai.read("https://q.example/" + i); return "early"', s, { ...quick, concurrency: 1 });
+    expect(first(r)).toBe('early');
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(s.calls).toHaveLength(0);
+  });
+});
+
+describe(`${CODE_TOOL_NAME} — the title and meta come with every read`, () => {
+  const PLANS = '<html><head><title>Plans</title></head><body><h1>Plans</h1><p>Intro text here.</p>' +
+    '<h2>Pricing</h2><p>Price: 10 USD a month.</p><h2>Support</h2><p>Mail us any day.</p></body></html>';
+  const { defaultMaxLength: _size, ...rest } = LOCAL_SERVE;
+  const url = 'https://shop.example/plans';
+
+  it('a query read keeps the page\'s title and source', async () => {
+    const reader: PageReader = (a) => handlePageToMarkdown({ ...a, html: PLANS }, { ...rest, metaEveryPart: true });
+    const r = await handleReadPagesWithCode({ code: `const q = await page2ai.read("${url}", { query: "price" }); return [q.title, q.meta.source, q.markdown.includes("10 USD"), q.markdown.includes("Mail us")]` }, reader);
+    expect(JSON.parse(first(r))).toEqual(['Plans', url, true, false]);
+  });
+
+  it('a later part opens with the frontmatter when metaEveryPart is on, and only then', async () => {
+    const whole = first(await handlePageToMarkdown({ url, html: PLANS }, rest) as CallToolResult);
+    const fm = whole.slice(0, whole.indexOf('\n---\n', 3) + 5);
+    const at = whole.length - 30;
+    const on = first(await handlePageToMarkdown({ url, html: PLANS, start_index: at }, { ...rest, metaEveryPart: true }) as CallToolResult);
+    const off = first(await handlePageToMarkdown({ url, html: PLANS, start_index: at }, rest) as CallToolResult);
+    // Each call converts the page again, so only captured_at differs between them.
+    const sameTime = (s: string) => s.replace(/captured_at: "[^"]*"/, 'captured_at: "T"');
+    expect(fm.startsWith('---\ntitle: "Plans"')).toBe(true);
+    expect(sameTime(on)).toBe(sameTime(`${fm}\n${whole.slice(at)}`));
+    expect(off).toBe(whole.slice(at));
+  });
+});
+
 describe('splitFrontmatter', () => {
   it('reads core\'s JSON-quoted values and returns the body after the frontmatter', () => {
     const { meta, body } = splitFrontmatter('---\ntitle: "A \\"q\\": b"\nsource: "https://example.com/a"\n---\n\n# A\n\ntext\n');

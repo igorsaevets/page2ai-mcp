@@ -77,7 +77,10 @@ const CODE_ON = codeToolOn(process.env);
 log(CODE_ON
   ? `${CODE_TOOL_NAME}: on (programs read pages in a QuickJS sandbox); ${CODE_SWITCH_ENV}=off hides it`
   : `${CODE_TOOL_NAME}: off (${CODE_SWITCH_ENV}=off)`);
-const { defaultMaxLength: _pageSize, ...CODE_READ } = LOCAL;
+// A program's read: the whole page unless it passes max_length, and the frontmatter on every part, a query's
+// sections included, so page2ai.read gives the title and meta whatever the program reads.
+const { defaultMaxLength: _pageSize, ...LOCAL_REST } = LOCAL;
+const CODE_READ = { ...LOCAL_REST, metaEveryPart: true };
 const readForCode = (args: Record<string, unknown>) => handlePageToMarkdown(args, CODE_READ);
 
 const INSTRUCTIONS =
