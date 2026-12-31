@@ -105,7 +105,8 @@ console.log(`tools/list ok: ${names.join(', ')}`);
 // contract plus `query` (mcp 0.10.1, 2026-11-03: description sha256 2b2d5ad05e9e, 996 chars;
 // url, query and three options; was 783d1e41f68e / 898 without query), minus the sentence naming
 // a browser tool and plus `annotations.title` (2026-11-22, the Claude directory's connector
-// review: 777959437edc, 953 chars; api/mcp.ts). An endpoint built from a tree before that change
+// review: 777959437edc, 953 chars; api/mcp.ts), and since @page2ai/mcp 0.16.0 (T417b) `query` in page order with no
+// «ranked by BM25» and no llms.txt (2373eedd4593, 947 chars). An endpoint built from a tree before 2026-11-22
 // (Vercel while main is frozen) still lists 2b2d5ad05e9e: --reviewed-2026-11-03 accepts that copy.
 const ptm = tools.tools.find((t) => t.name === 'page_to_markdown');
 const { createHash } = await import('node:crypto');
@@ -116,16 +117,17 @@ const OLD_COPY = cliArgs.includes('--reviewed-2026-11-03');
 // container and a local server list the published copy.
 // --published-copy accepts the published copy on Vercel too (a deployment built before T407).
 const ON_VERCEL_HOST = new URL(ENDPOINT).hostname.endsWith('.vercel.app') && !cliArgs.includes('--published-copy');
-const EXPECTED_DESC = OLD_COPY ? ['2b2d5ad05e9e', 996] : ON_VERCEL_HOST ? ['db3b96e2d79b', 915] : ['777959437edc', 953];
+const EXPECTED_DESC = OLD_COPY ? ['2b2d5ad05e9e', 996] : ON_VERCEL_HOST ? ['db3b96e2d79b', 915] : ['2373eedd4593', 947];
 assert.deepStrictEqual([descSha, ptm.description.length], EXPECTED_DESC, 'description differs from the expected copy');
 assert.deepStrictEqual(Object.keys(ptm.inputSchema.properties ?? {}),
   ['url', 'query', 'include_images', 'include_frontmatter', 'timeout_ms'], 'input properties differ from the reviewed contract');
 assert.deepStrictEqual(ptm.inputSchema.required, ['url'], 'url must stay required');
 // The whole emitted schema too: a zod or SDK update in this lock can change it ($schema,
-// formats, defaults) with the keys intact. Pinned from production on 2026-11-09 (mcp 0.10.1 + query;
+// formats, defaults) with the keys intact. Pinned on 2026-12-31 (T417b, @page2ai/mcp 0.16.0): the only field that
+// moved is the query text, «in page order» for «ranked by BM25» (c8edc8eb6b04 from 2026-11-09, mcp 0.10.1 + query;
 // 72f90bf32a4d from 2026-10-23 before it).
 const schemaSha = createHash('sha256').update(JSON.stringify(ptm.inputSchema), 'utf8').digest('hex').slice(0, 12);
-assert.strictEqual(schemaSha, 'c8edc8eb6b04', 'inputSchema JSON differs from the copy pinned on 2026-11-09');
+assert.strictEqual(schemaSha, '7b0ea1be1fde', 'inputSchema JSON differs from the copy pinned on 2026-12-31');
 assert.strictEqual(ptm.title, 'Convert Page to Markdown', 'title differs');
 assert.deepStrictEqual(ptm.annotations,
   { ...(OLD_COPY ? {} : { title: 'Convert Page to Markdown' }), readOnlyHint: true, openWorldHint: true, idempotentHint: false, destructiveHint: false },
