@@ -3,7 +3,7 @@
   "mcpServers": {
     "page2ai": {
       "type": "streamable-http",
-      "url": "https://page2ai.igorsaevets.com/api/mcp",
+      "url": "https://page2ai.igorsaevets.com/api/mcp/chatgpt",
       "extensions": {
         "com.openai": {
           "auth": {
