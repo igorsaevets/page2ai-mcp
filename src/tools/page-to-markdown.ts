@@ -48,11 +48,16 @@ const MAX_LENGTH_TEXT =
 const START_INDEX_TEXT =
   'Character offset to read from: the start_index a part named for the next one, or a section\'s from the list ' +
   `on the first part. Later parts come from the text the first part was cut from, kept for ${KEEP_MINUTES} minutes.`;
+// 0.16.0 (BL-107): until 0.15.0 this said «ranked by BM25», while querySections scores the sections with BM25, keeps
+// the best-scoring ones that fit and returns them in page order (tests/query-sections.test.ts «returns sections in
+// page order, not score order»).
 const QUERY_TEXT =
-  'A free-text query to filter the page by relevance. When given, only the sections whose text ' +
-  'matches the query are returned, ranked by BM25 and fitted into max_length: a section that does not fit whole ' +
-  'comes back as its part where the query matches best, and the result names the start_index to read on from ' +
-  'without query. Ignores start_index. For the full page, omit this parameter.';
+  'A free-text query to filter the page by relevance. When given, the page\'s sections are scored against it with ' +
+  'BM25 on this machine (no API call), and the best-scoring ones that fit in max_length come back in page order; ' +
+  'the best one comes back even when it does not fit whole, as its part where the query matches best, with the ' +
+  'start_index to read on from without query. The note lists the other matching sections, best first. When no ' +
+  'section matches, or the page has no headings, the page comes back unfiltered, with a note. Ignores ' +
+  'start_index. For the full page, omit this parameter.';
 // core's own name for it is pdfPages (0.5.0); the tool says `pages` (P2A-098 part 2).
 const PAGES_TEXT =
   'PDFs only: the pages to read, counting from 1: "4", "4-9", or "120-" for page 120 to the end. Without it a PDF ' +
@@ -113,11 +118,12 @@ export const pageToMarkdownDefinition = {
     'browser with its cookies and scripts, and a page the extension declines is fetched by the ' +
     'server, with a note saying why. ' +
     'It requests only the URL given, as a browser opens a page, so docs sites return the page ' +
-    'itself, not a Markdown copy of it; a URL that names a Markdown or text file (a raw GitHub ' +
-    'README.md, an llms.txt) comes back as written. ' +
+    'itself, not a Markdown copy of it; a URL that names a Markdown or text file (such as a raw ' +
+    'GitHub README.md) comes back as written. ' +
     pdfSentence({ read: true }) +
     'A long page comes back in parts (`max_length`, `start_index`), the first part listing the page\'s ' +
-    'sections; pass `query` to get only the sections relevant to a question (BM25 ranking, no API call). ' +
+    'sections; pass `query` to get only the sections that match a question, in page order (BM25 scoring ' +
+    'on this machine, no API call). ' +
     'A page the server cannot read comes back with a note saying why, and what else this server can do. ' +
     'Discovers tab groups statically and emits each panel as a `### Tab: {label}` section ' +
     'instead of concatenating (prevents Python+TypeScript examples merging into one broken block). ' +
@@ -208,7 +214,8 @@ export const pageToMarkdownHostedInputSchema = z.object({
   ),
   query: z.string().max(1000).optional().describe(
     'A free-text query to filter the page by relevance. When given, only the sections whose text ' +
-    'matches the query are returned, ranked by BM25. For the full page, omit this parameter.',
+    'matches the query come back, in page order; when none matches, the whole page comes back with a ' +
+    'note. For the full page, omit this parameter.',
   ),
   include_images: z.boolean().optional().default(true).describe(
     'Include image references (![alt](src)) in the output. Default: true.',
@@ -235,11 +242,11 @@ export const pageToMarkdownHostedDefinition = {
     'It fetches without cookies and runs no page scripts, so a page behind a sign-in or one ' +
     'rendered only by JavaScript comes back as its login page or with no content. ' +
     'It requests only the URL given, as a browser opens a page, so docs sites return the page ' +
-    'itself, not a Markdown copy of it; a URL that names a Markdown or text file (a raw GitHub ' +
-    'README.md, an llms.txt) comes back as written. ' +
+    'itself, not a Markdown copy of it; a URL that names a Markdown or text file (such as a raw ' +
+    'GitHub README.md) comes back as written. ' +
     'Discovers tab groups statically and emits each panel as a `### Tab: {label}` section ' +
     'instead of concatenating (prevents Python+TypeScript examples merging into one broken block). ' +
-    'Pass `query` to search a page by relevance: only the matching sections come back, ranked by BM25. ' +
+    'Pass `query` to search a page by relevance: only the matching sections come back, in page order. ' +
     'Zero external API calls — parses locally via linkedom.',
   annotations: pageToMarkdownDefinition.annotations,
 };
@@ -551,7 +558,7 @@ const withNotes = (text: string, notes: string[]): PageToMarkdownResult => ({
 // One part of the page and its notes. A page that fits in one part comes back as before 0.7.0,
 // with no word about parts.
 const partOf = (text: string, notes: string[], parts: Parts): PageToMarkdownResult => {
-  // Query mode: return only sections matching the query, ranked by BM25.
+  // Query mode: return only sections matching the query, chosen by BM25 score and returned in page order.
   // When max_length is unset (hosted endpoint), return all matching sections.
   if (parts.query) {
     const ranked = querySections(text, parts.query, parts.maxLength ?? text.length);

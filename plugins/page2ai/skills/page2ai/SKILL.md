@@ -14,7 +14,7 @@ In Claude Code the server connects with the plugin. In Cowork and in claude.ai c
 | Argument | Default | Meaning |
 |---|---|---|
 | `url` | | Page to fetch: http or https on the standard ports (80, 443). Private, loopback and cloud-metadata addresses are refused |
-| `query` | | Free text, up to 1,000 characters. Only the sections whose text matches come back, ranked by relevance (BM25). Omit it for the whole page |
+| `query` | | Free text, up to 1,000 characters. Only the sections whose text matches come back, in page order; when none matches, the whole page comes back with a note. Omit it for the whole page |
 | `include_frontmatter` | `true` | A YAML block first: title, source URL, capture time, language, description, canonical URL |
 | `include_images` | `true` | Keep `![alt](src)` image references |
 | `timeout_ms` | `15000` | 1000 to 60000 |

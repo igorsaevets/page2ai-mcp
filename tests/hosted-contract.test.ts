@@ -16,9 +16,25 @@ describe('hosted page_to_markdown = the contract reviewed for the ChatGPT plugin
   // 2026-11-22 (Claude directory, connector review): the reviewed copy (2b2d5ad05e9e, 996 chars)
   // minus «; read those through a browser tool instead», the only words naming another tool.
   // remote/api/mcp.ts patches the published 0.10.1 copy to these same bytes; its test pins this sha.
+  // 0.16.0 (BL-107, BL-118): 777959437edc (953 chars) said `query` results come back «ranked by BM25» (they come back
+  // in page order) and named llms.txt as a text file it returns (the owner's rule of 2026-10-17: llms.txt named
+  // nowhere). The container lists this copy to Claude and Gemini once remote/ runs 0.16.0, a material description
+  // change under the Anthropic Software Directory Policy 3.H (BL-102); krokit's gate pin G2 moves with it.
   it('keeps the reviewed description byte for byte', () => {
     const d = pageToMarkdownHostedDefinition.description;
-    expect([sha12(d), d.length]).toEqual(['777959437edc', 953]);
+    expect([sha12(d), d.length]).toEqual(['2373eedd4593', 947]);
+  });
+
+  it('says what query does: page order, no ranking claim, and names no llms.txt (BL-107, BL-118)', () => {
+    const query = pageToMarkdownHostedInputSchema.shape.query.description ?? '';
+    const local = pageToMarkdownDefinition.inputSchema.properties.query.description;
+    for (const text of [pageToMarkdownHostedDefinition.description, pageToMarkdownDefinition.description, query, local]) {
+      expect(text).toContain('in page order');
+      expect(text).not.toMatch(/ranked by BM25|BM25 ranking|llms/i);
+    }
+    expect(query).toContain('when none matches, the whole page comes back with a note');
+    expect(local).toContain('the best one comes back even when it does not fit whole, as its part where the query matches best');
+    expect(local).toContain('The note lists the other matching sections, best first.');
   });
 
   it('names no other tool and keeps what a sign-in page returns', () => {
@@ -57,6 +73,6 @@ describe('hosted page_to_markdown = the contract reviewed for the ChatGPT plugin
     expect(d).toContain('not a Markdown copy of it');
     expect(pageToMarkdownHostedDefinition.description).not.toMatch(/bridge|extension|`html`/i);
     expect(pageToMarkdownHostedDefinition.description).toContain('query');
-    expect(pageToMarkdownHostedDefinition.description).toContain('BM25');
+    expect(pageToMarkdownDefinition.description).toContain('BM25 scoring on this machine, no API call');
   });
 });
