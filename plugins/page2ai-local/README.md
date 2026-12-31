@@ -2,7 +2,7 @@
 
 Page2AI converts a web page to clean Markdown for Claude. Code blocks keep their language, tables stay tables, tab panels come out as separate sections, and navigation menus are dropped. Give it a URL, or the HTML of a page that a browser tool already has open, and Claude gets the page's full text instead of a summary.
 
-The plugin adds one tool, `page_to_markdown`, and a skill that tells Claude when to use it, what to do when a site refuses the request, and how to read a long page in parts. A long page comes back in parts of about 8,000 tokens, the first one listing the page's sections, so Claude can read only the section it needs.
+The plugin adds two tools, `page_to_markdown` and `read_pages_with_code` (0.15.0: a short program reads several pages in a sandbox and returns only its result), and a skill that tells Claude when to use `page_to_markdown`, what to do when a site refuses the request, and how to read a long page in parts. A long page comes back in parts of about 8,000 tokens, the first one listing the page's sections, so Claude can read only the section it needs.
 
 This is the local variant, installed from this repository's own marketplace: the server runs on your computer, and pages can open in your own browser. The variant submitted to the Claude plugin directory (`plugins/page2ai`) connects to the hosted server at page2ai.igorsaevets.com instead: nothing to install, but each URL goes to that server, and it has no Agent Bridge, no `html` input and no parts.
 

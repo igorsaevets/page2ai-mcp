@@ -10,7 +10,7 @@ bots, and this README only shows numbers a human can trust.</sub>
 
 > One-click webpage-to-Markdown MCP server for ChatGPT, Claude, and Gemini.
 > Preserves code blocks with language hints, tables, and reading structure.
-> Fetch, extract, convert — one tool, one command, entirely on your machine.
+> Fetch, extract, convert — one command, entirely on your machine.
 > No API key, no account, no telemetry; the only network requests are to the URLs you pass it.
 
 Companion to the [Page2AI Chrome & Firefox extensions](https://github.com/igorsaevets/page2ai-extension),
@@ -189,6 +189,32 @@ command per client and a verification step.
 | Tool | Description | Read-only | Example |
 |------|-------------|-----------|---------|
 | `page_to_markdown` | Fetch a web page URL, or take its HTML, and convert to clean Markdown | ✅ | `page_to_markdown(url="https://docs.anthropic.com/en/api/messages")` |
+| `read_pages_with_code` | Local server only (0.15.0): run a short JavaScript program that reads pages with `page2ai.read()` in a sandbox and returns only its result | ✅ | `read_pages_with_code(code="const p = await page2ai.read('https://example.com'); return p.title")` |
+
+### Reading several pages with a program (0.15.0 and later, local server)
+
+`read_pages_with_code` runs JavaScript that the model writes inside a QuickJS sandbox (WebAssembly, a fresh runtime
+per call) and returns only what the program returns. The program reads pages with `await page2ai.read(url, options)`,
+which goes through the same handler, address guard and robots.txt reading as a `page_to_markdown` call and resolves
+to `{ ok, url, title, meta, markdown, length, truncated, notes }`, or `{ ok: false, url, error }` for a page that
+cannot be read. Its options: `query`, `max_length`, `start_index`, `pages`, `include_images`, `timeout_ms`. The
+sandbox has no network, files, timers or modules besides that one function.
+
+Per call: at most 10 reads, 3 at a time; 2 s of the program's own running time (waiting for pages does not count);
+64 MiB of memory; 60 s in all; a result or an error over 24,000 characters is cut, with a TRUNCATED line.
+`PAGE2AI_CODE=off` hides the tool. The hosted endpoint does not have it.
+
+It pays off when a task needs a few lines out of several pages. Measured on 2026-12-31 with the built server, in
+characters the model received (the program's own text, about 500 characters, is not counted):
+
+| Task | `page_to_markdown`, defaults | with `query` | `query` and `max_length: 4000` | `read_pages_with_code` |
+|---|---|---|---|---|
+| The release line of three Python "What's New" pages | 83,960 (3 calls) | 86,915 | 14,033 | 947 (1 call) |
+| One fact in three sources: when RFC 9114 was published | 54,273 (3 calls) | 60,203 | 10,888 | 715 (1 call) |
+| A docs trail: MDN `fetch()`, then `RequestInit`, then its option names | 39,627 (2 calls) | 33,008 | 7,580, missing 2 of the 5 names checked | 2,417 (3 calls: the first program found no names, the second looked at the format, the third listed them) |
+
+`page_to_markdown` is enough for one page, or for a question that one `query` with a small `max_length` answers. A
+program is code the model has to get right: on the docs trail its first version returned an empty list.
 
 ### Long pages (0.7.0 and later)
 
@@ -334,6 +360,7 @@ Environment variables of the local server, all optional:
 | `PAGE2AI_BRIDGE` | on | `off` (or `0`, `false`, `no`; 0.12.0 or later): the server opens no Agent Bridge port at all and fetches every page itself. Each running server otherwise holds one port of 3025–3032, key or no key, and a ninth server gets no bridge. Leave it unset if you may use the bridge: without a key, the listener is what lets the extension's popup say that the server has no key |
 | `PAGE2AI_BRIDGE_PORT` | first free of 3025–3032 | One fixed port for the Agent Bridge on 127.0.0.1. The extension (1.7.0 or later) scans 3025–3032 only, so a port outside that range is for tests. If the port is taken (another running instance), the server starts without the bridge |
 | `PAGE2AI_BRIDGE_ORIGINS` | — | Exact origins of unpacked or self-built Chrome builds the bridge accepts besides Page2AI's Web Store ID, comma-separated (`chrome-extension://<id>`). Firefox needs none |
+| `PAGE2AI_CODE` | on | `off` (or `0`, `false`, `no`; 0.15.0 or later): the server lists `page_to_markdown` only and refuses `read_pages_with_code` |
 
 Planned: a `profile` argument (`auto | docs | marketing | research | dashboard | wordpress-marketing`).
 

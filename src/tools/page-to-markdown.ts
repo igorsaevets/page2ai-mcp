@@ -271,6 +271,9 @@ export interface ServeOptions {
   local?: boolean;
   /** The local server only (0.13.0): whether it reads PDFs. The hosted endpoint passes none and reads none. */
   pdf?: PdfState;
+  /** read_pages_with_code's reads only (0.15.0): a query's sections and a later part open with the page's
+   *  frontmatter block too, so a program gets the title and meta whatever it reads. Direct calls pass none. */
+  metaEveryPart?: boolean;
 }
 
 export const LOCAL_SERVE: ServeOptions = { defaultMaxLength: DEFAULT_MAX_LENGTH, local: true, pdf: { read: true } };
@@ -317,6 +320,7 @@ export const handlePageToMarkdown = async (
       : JSON.stringify([input.url, input.include_images, input.include_frontmatter, input.pages ?? null]),
     again: input.url === undefined ? 'html' : input.html === undefined ? 'url' : 'url+html',
     query: input.query?.trim() || undefined,
+    metaEveryPart: serve.metaEveryPart === true && input.include_frontmatter === true,
   };
 
   // A later part of a long page comes from the text its first part was cut from (paging.ts).
@@ -529,7 +533,16 @@ interface Parts {
   query?: string;
   /** The text is a PDF's (core's `source: 'pdf'`): the first part lists its pages, not its headings. */
   pdf?: boolean;
+  /** ServeOptions.metaEveryPart, with the frontmatter asked for. */
+  metaEveryPart?: boolean;
 }
+
+// The page's frontmatter block (core's `---` lines and the blank line after them), or '' when the text has none.
+const frontmatterOf = (text: string): string => {
+  if (!text.startsWith('---\n')) return '';
+  const end = text.indexOf('\n---\n', 3);
+  return end < 0 ? '' : `${text.slice(0, end + 5)}\n`;
+};
 
 const withNotes = (text: string, notes: string[]): PageToMarkdownResult => ({
   content: [text, ...notes].map((t) => ({ type: 'text' as const, text: t })),
@@ -545,7 +558,8 @@ const partOf = (text: string, notes: string[], parts: Parts): PageToMarkdownResu
     if (ranked) {
       // The note names offsets to read on from without query (P2A-110): they point into this copy of the page.
       if (parts.key && (ranked.cut.length > 0 || ranked.left.length > 0)) keepPage(parts.key, text);
-      return withNotes(ranked.body, [...notes, ranked.note]);
+      const meta = parts.metaEveryPart ? frontmatterOf(text) : '';
+      return withNotes(meta + ranked.body, [...notes, ranked.note]);
     }
     // No sections matched or no headings on the page: fall through to normal paging
     // with a note, so the agent still gets the page content.
@@ -562,7 +576,8 @@ const partOf = (text: string, notes: string[], parts: Parts): PageToMarkdownResu
   if (start === 0 && end === text.length) return withNotes(text, notes);
   if (parts.key && end < text.length) keepPage(parts.key, text);
   const header = start > 0 ? tableHeaderAt(text, start) : null;
-  const part = header ? header + text.slice(start, end) : text.slice(start, end);
+  const meta = parts.metaEveryPart && start > 0 ? frontmatterOf(text) : '';
+  const part = meta + (header ? header + text.slice(start, end) : text.slice(start, end));
   return withNotes(part, [...notes, partNote(text, start, end, parts.again, parts.pdf === true)]);
 };
 

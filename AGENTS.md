@@ -4,7 +4,7 @@ Instructions for AI coding agents working in this repository. Humans: see [CONTR
 
 ## What this is
 
-`@page2ai/mcp`: MCP server exposing one tool, `page_to_markdown` (URL in, Markdown out). Extraction is delegated to `@page2ai/core`; this repo owns fetching, safety limits and the MCP wiring. `wrapper/` holds the unscoped `page2ai-mcp` npm wrapper.
+`@page2ai/mcp`: MCP server exposing `page_to_markdown` (URL in, Markdown out) and, on the local server only, `read_pages_with_code` (a JavaScript program reads pages in a QuickJS sandbox, `src/tools/code-mode.ts`). Extraction is delegated to `@page2ai/core`; this repo owns fetching, safety limits and the MCP wiring. `wrapper/` holds the unscoped `page2ai-mcp` npm wrapper.
 
 ## Commands
 
