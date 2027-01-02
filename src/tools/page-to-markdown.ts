@@ -83,6 +83,26 @@ export const pageToMarkdownInputSchema = z.object({
   ),
   start_index: z.number().int().min(0).optional().default(0).describe(`${START_INDEX_TEXT} Default: 0.`),
   pages: z.string().max(40).optional().describe(PAGES_TEXT),
+  // BL-134 (T419): per-call tab filter. Only the bridge path (browser-rendered
+  // pages) clicks tabs; the local html path has no DOM to mutate, so the same
+  // parameters are accepted but ignored there.
+  tabs_mode: z.enum(['preferred', 'active', 'all']).optional().describe(
+    'How many code/language tabs to capture on a grouped tablist (Mintlify CodeGroup, Docusaurus Tabs, ' +
+    'Headless UI Tab.Group…). "preferred" (default): one button per group, chosen by ' +
+    '`tabs_preferred_languages`, plus every `tabs_include` entry; a footer names the skipped tabs and ' +
+    'how to switch. "active": only the tab that is selected on page load. "all": every tab (the ' +
+    'pre-T419 default; use it when the caller really wants 10 language copies).',
+  ),
+  tabs_preferred_languages: z.array(z.string().max(40)).max(10).optional().describe(
+    'Ordered list of preferred language labels for `tabs_mode="preferred"`; the first one whose tab ' +
+    'exists on the page wins. Default: ["python","typescript","javascript"]. Names match case- and ' +
+    'punctuation-insensitive; "C#"/"csharp", "Node.js"/"nodejs", "cURL"/"curl" all refer to the ' +
+    'same canonical tab.',
+  ),
+  tabs_include: z.array(z.string().max(40)).max(10).optional().describe(
+    'Extra tab labels to ALSO capture alongside the preferred one (same matching rules). Use this to ' +
+    'get Python AND C# in one call; ignored in "active"/"all" modes.',
+  ),
 }).refine((data) => data.url !== undefined || data.html !== undefined, {
   message: 'Provide `url`, `html`, or both.',
 });
@@ -182,6 +202,30 @@ export const pageToMarkdownDefinition = {
         type: 'string' as const,
         maxLength: 40,
         description: PAGES_TEXT,
+      },
+      tabs_mode: {
+        type: 'string' as const,
+        enum: ['preferred', 'active', 'all'],
+        description:
+          'How many code/language tabs to capture on a grouped tablist (Mintlify CodeGroup, ' +
+          'Docusaurus Tabs, Headless UI Tab.Group…). "preferred" (default) returns one button per ' +
+          'group plus a footer naming the others; "active" returns the selected tab only; "all" ' +
+          'captures every tab (the pre-T419 default).',
+      },
+      tabs_preferred_languages: {
+        type: 'array' as const,
+        items: { type: 'string' as const, maxLength: 40 },
+        maxItems: 10,
+        description:
+          'Ordered preference list for tabs_mode="preferred". Default: ["python","typescript","javascript"]. ' +
+          'Matching is case- and punctuation-insensitive ("C#"/"csharp", "Node.js"/"nodejs", "cURL"/"curl").',
+      },
+      tabs_include: {
+        type: 'array' as const,
+        items: { type: 'string' as const, maxLength: 40 },
+        maxItems: 10,
+        description:
+          'Extra tab labels to capture alongside the preferred one; same matching rules. Ignored in "active"/"all" modes.',
       },
     },
     additionalProperties: false,
@@ -391,6 +435,12 @@ export const handlePageToMarkdown = async (
         includeImages: input.include_images,
         includeFrontmatter: input.include_frontmatter,
         timeoutMs: input.timeout_ms,
+        // BL-134 (T419): forward the tab-filter knobs to the extension. The
+        // extension ignores unknown fields when it is an older build, so a
+        // stale 1.7.x still answers (with its own all-tabs behaviour).
+        tabsMode: input.tabs_mode,
+        tabsPreferredLanguages: input.tabs_preferred_languages,
+        tabsInclude: input.tabs_include,
       });
       // The browser follows redirects before anyone sees them: a page it ended on at a
       // blocked address is not handed to the agent.

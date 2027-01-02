@@ -104,6 +104,12 @@ export interface ConvertRequestMessage {
     includeImages: boolean;
     includeFrontmatter: boolean;
     timeoutMs: number;
+    // BL-134 (T419): propagate tab-filter params to the extension. All three
+    // are optional so older extensions ignore them and fall back to their own
+    // defaults (which are now 'preferred' + ['python','typescript','javascript']).
+    tabsMode?: 'preferred' | 'active' | 'all';
+    tabsPreferredLanguages?: string[];
+    tabsInclude?: string[];
   };
 }
 
@@ -120,6 +126,9 @@ export interface BridgeConvertOptions {
   includeImages: boolean;
   includeFrontmatter: boolean;
   timeoutMs: number;
+  tabsMode?: 'preferred' | 'active' | 'all';
+  tabsPreferredLanguages?: string[];
+  tabsInclude?: string[];
 }
 
 export interface BridgeConvertResult {
