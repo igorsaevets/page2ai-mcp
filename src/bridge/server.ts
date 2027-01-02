@@ -246,6 +246,13 @@ export class BridgeServer {
         includeImages: opts.includeImages,
         includeFrontmatter: opts.includeFrontmatter,
         timeoutMs: opts.timeoutMs,
+        // BL-134 (T419): forward the tab-filter knobs. Only defined fields
+        // are serialized so old extensions deserialize the rest as before.
+        ...(opts.tabsMode !== undefined ? { tabsMode: opts.tabsMode } : {}),
+        ...(opts.tabsPreferredLanguages !== undefined
+          ? { tabsPreferredLanguages: opts.tabsPreferredLanguages }
+          : {}),
+        ...(opts.tabsInclude !== undefined ? { tabsInclude: opts.tabsInclude } : {}),
       },
     };
 

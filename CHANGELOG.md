@@ -5,6 +5,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html); while the
 major version is `0`, a minor bump may carry breaking changes.
 
+## 0.17.0 - 2027-01-01
+
+### Added
+
+- **`page_to_markdown` takes three new tab-filter parameters (BL-134 / T419).** `tabs_mode` (`"preferred"` default |
+  `"active"` | `"all"`), `tabs_preferred_languages` (array, default `["python", "typescript", "javascript"]`) and
+  `tabs_include` (array, default `[]`) control how many code-language tabs a CodeGroup returns. The bridge path
+  forwards them to the extension over the existing convert request; old extensions ignore unknown fields. The local
+  Node (html) path and the hosted endpoint have no DOM to click, so the same fields are accepted there but have no
+  effect on that path's output. On a 10-language Mintlify CodeGroup the default now returns one language + a
+  skipped-tabs footer instead of ten (measured -46% bytes on docs.claude.com/Batches); `tabs_mode="all"` keeps the
+  pre-0.17 behaviour.
+
 ## 0.16.0 - 2026-12-31
 
 ### Changed
